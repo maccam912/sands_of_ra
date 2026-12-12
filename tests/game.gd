@@ -146,14 +146,22 @@ func _sand_pulse() -> void:
 	_check(field.state == field.FLASH and field._sand_sources == {13: 22, 21: 22}, "Both sand pulses originate at the touching jewel")
 	field._process(0.1)
 	_check(field.sand[13] == 1 and field.sand[21] == 1, "Sand remains visible while the pulse travels")
+	var dust := field.grains._active
+	field._process(1.0)
+	_check(field.state == field.FALL and field.grains._active > dust, "Sand breaks into loose grains when the layer clears")
+	_check(field.grains._open[21] == 0, "The surviving jewel still deflects the sand")
 	await _settle()
 	_check(field.sand[13] == 0 and field.sand[21] == 0 and field.tiles[21] == side_gem, "Adjacent sand clears without popping its jewel")
 	await _button("undo")
 	_check(field._sand_sources.is_empty() and field.sand[21] == 1, "Undo restores sand without a stale pulse")
+	_check(field.grains._active == 0 and field.grains._mass == 0, "Undo clears airborne and settled sand")
 
 	_swipe(41, 50)
 	field._process(1.0)
 	_check(field.state == field.FLASH and 42 in field._wave.hits and field._sand_sources.is_empty(), "No pulse for direct hits")
+	dust = field.grains._active
+	field._process(1.0)
+	_check(field.grains._active > dust, "Direct hits also release sand")
 	await _settle()
 	_check(field.sand[42] == 0, "Direct hits still clear sand")
 	await _button("undo")
@@ -165,6 +173,7 @@ func _sand_pulse() -> void:
 	_check(field.state == field.FLASH and field._sand_sources.is_empty(), "Reduced motion skips traveling pulses")
 	await _settle()
 	_check(field.sand[13] == 0 and field.sand[21] == 0, "Reduced motion clears the same adjacent sand")
+	_check(field.grains._active == 0 and field.grains._mass == 0, "Reduced motion skips the sandfall")
 
 
 func _limits() -> void:

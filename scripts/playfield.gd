@@ -360,6 +360,7 @@ func _fall() -> void:
 			audio.play("goal")
 	goals = _wave.goals
 	if sand != _wave.sand:
+		grains.blow_away(sand, _wave.sand, _sand_sources)
 		sand = _wave.sand
 		_floor.layers = sand
 		_floor.queue_redraw()
@@ -471,11 +472,11 @@ func _draw() -> void:
 	var size := unit*0.845
 	# Keep the fractures and dust underneath surviving jewels.
 	var sand_time := 0.0
-	if not _sand_sources.is_empty() and state in [FLASH,FALL,MIX]:
+	if not _sand_sources.is_empty() and state == FLASH:
 		# The floor changes at the start of gravity. Work back from that
 		# instant so long power combos and short matches have the same cue.
-		sand_time = (_elapsed - _length if state == FLASH else _elapsed) / (1.3 if _replay else 1.0)
-		_sand_impact(sand_time)
+		sand_time = (_elapsed - _length) / (1.3 if _replay else 1.0)
+		_sand_cracks(sand_time)
 	for i in tiles.size():
 		var code: int = tiles[i]
 		if code < 0 or (special and (i == _a or i == _b)):
@@ -657,37 +658,23 @@ func _sand_pulse(t: float) -> void:
 		draw_arc(start,reach*.74,angle-width*.8,angle+width*.8,16,Color(LIGHT,.72*light),unit*.029,true)
 
 
-func _sand_impact(seconds: float) -> void:
-	if seconds < -.07 or seconds >= .24:
+func _sand_cracks(seconds: float) -> void:
+	if seconds < -.07:
 		return
 	var progress := smoothstep(-.07,0.,seconds)
-	var dust := maxf(0.,seconds/.24)
-	var fade := 1.-dust
 	for i in _sand_sources:
 		var p := center(i)
 		var axis := center(_sand_sources[i]).direction_to(p)
 		for side: float in [-1.,1.]:
 			var across := axis.orthogonal()*side
-			var cloud := p+unit*(across*.35+axis*(dust-.27))
-			_aura(cloud,unit*(.47+.28*dust),Color(GOLD,progress*fade))
-			if seconds < 0.:
-				var crack := PackedVector2Array()
-				for point in SAND_CRACK:
-					var x := lerpf(-.48,point.x,progress)
-					crack.append(p+unit*(axis*x+across*point.y))
-				draw_polyline(crack,Color("753615",progress),unit*.066,true)
-				draw_polyline(crack,Color(LIGHT,progress),unit*.023,true)
-			else:
-				# Stable variation per chip keeps the scatter attached to the tile.
-				for k in 8:
-					var seed: float = i*1.7+k*4.1+side
-					var offset := axis*(k*.12-.42)+across*(.37+.10*sin(seed))
-					var speed := offset*(.56+.36*cos(seed))+axis*.30
-					var grain := p+unit*(offset+speed*dust+Vector2.DOWN*dust*(dust-.84))
-					var radius := unit*(.054+.025*cos(3.*seed))*fade
-					var edge := Vector2.from_angle(seed+dust*5.)*radius
-					var tint := LIGHT if k%2 else GOLD
-					draw_line(grain-edge,grain+edge,Color(tint,fade),radius*1.3,true)
+			var edge := p+unit*(across*.35-axis*.27)
+			_aura(edge,unit*.47,Color(GOLD,progress))
+			var crack := PackedVector2Array()
+			for point in SAND_CRACK:
+				var x := lerpf(-.48,point.x,progress)
+				crack.append(p+unit*(axis*x+across*point.y))
+			draw_polyline(crack,Color("753615",progress),unit*.066,true)
+			draw_polyline(crack,Color(LIGHT,progress),unit*.023,true)
 
 
 func _flight_time(index: int, t: float) -> float:
