@@ -8,7 +8,7 @@ signal impact(strength: float)
 signal settled
 
 const Board := preload("res://scripts/board.gd")
-enum { IDLE, DEAL, SWAP, REJECT, FLASH, FALL, MIX, FINISH }
+enum { IDLE, DEAL, SWAP, REJECT, FLASH, FALL, MIX, FINISH, CHARGE }
 
 var board: Board
 var audio: Node
@@ -19,6 +19,10 @@ var tiles := []
 var sand := []
 var goals := []
 var shown_score := 0
+var move_origin := Vector2.ZERO
+var bonus_age := 0.0
+var _bonus_round := 0
+var _bonus := false
 var state := IDLE
 var selected := -1
 var hint := []
@@ -73,6 +77,9 @@ func _ready() -> void:
 
 
 func attach(b: Board, enter := true) -> void:
+	_bonus = false
+	bonus_age = 0
+	_bonus_round = 0
 	_rewind = 0
 	_reversed = []
 	board = b
@@ -226,6 +233,49 @@ func _phase(next: int, seconds: float) -> void:
 	_length = seconds * (0.55 if reduced else 1.0) * (1.3 if _replay else 1.0)
 
 
+func bonus_active() -> bool:
+	return _bonus and state != IDLE
+
+
+func firing_stock() -> bool:
+	return _bonus and _wave.spent == 0
+
+
+func skip_bonus() -> void:
+	if not bonus_active():
+		return
+	attach(board,false)
+	set_process(true)
+	hud_changed.emit()
+	settled.emit()
+
+
+func moves_display() -> int:
+	if not _bonus:
+		return board.left()
+	if state != CHARGE or _wave.spent == 0:
+		return _wave.left
+	var t := clampf(_elapsed/_length,0,1)
+	var count: int = _wave.spent
+	return _wave.left+count-clampi(ceili((t-.06)*count/.43),0,count)
+
+
+func _charge() -> void:
+	# An extra beat between the last player cascade and the automatic
+	# blasts. Throw one miniature sun from the counter per unspent turn.
+	_wave = _waves[_depth]
+	if not _bonus:
+		_bonus = true
+		bonus_age = 0
+		banner_time = 0
+	_bonus_round += 1
+	var count: int = _wave.spent
+	var duration := 0.36 if count==0 else 0.42+minf(0.19,0.028*count)
+	_phase(CHARGE,duration)
+	audio.play("bonus" if _bonus_round==1 else "charge")
+	hud_changed.emit()
+
+
 func _flash() -> void:
 	_wave = _waves[_depth]
 	_depth += 1
@@ -240,7 +290,9 @@ func _flash() -> void:
 			if event[1] >= Board.SEEKER:
 				duration = 0.49
 		duration += minf(0.22,0.055*(firing.size()-1))
-	if not combo.is_empty():
+	if _bonus:
+		duration = 0.48 if _wave.spent==0 else 0.36
+	elif not combo.is_empty():
 		duration = 0.65 if firing.size() < 7 else 0.83
 		announce(COMBOS[combo],1.25,LIGHT)
 	elif _depth > 1:
@@ -255,9 +307,11 @@ func _flash() -> void:
 		_hit[i] = true
 	_afterglow = minf(1,0.12*_depth+.025*_hit.size())
 	impact.emit(_afterglow)
-	grains.burst(_wave.hits,_depth,not combo.is_empty())
-	audio.cascade(_depth,_hit.size(),_wave.created.size(),firing.size(),not combo.is_empty())
+	grains.burst(_wave.hits,_depth,not combo.is_empty() or _bonus)
+	audio.cascade(_bonus_round+2 if _bonus else _depth,_hit.size(),_wave.created.size(),firing.size(),not combo.is_empty())
 	_phase(FLASH,duration)
+	if _bonus:
+		hud_changed.emit()
 
 
 func _fall() -> void:
@@ -290,10 +344,12 @@ func _fall() -> void:
 		var rows: int = (pair[1]/board.w)-(pair[0]/board.w)
 		_drops[pair[1]] = rows
 		distance = maxi(distance,rows)
-	if _wave.shuffled:
+	if _wave.shuffled and not _bonus:
 		announce("Fresh jewels",1.4,JADE)
 		audio.play("reshuffle")
 		_phase(MIX,0.52)
+	elif _bonus:
+		_phase(MIX if _wave.shuffled else FALL,0.32)
 	else:
 		_phase(FALL,0.212+sqrt(distance)*0.077)
 
@@ -303,14 +359,16 @@ func _step() -> void:
 		DEAL, REJECT:
 			_phase(IDLE,0)
 			hud_changed.emit()
-		SWAP:
+		SWAP, CHARGE:
 			_flash()
 		FLASH:
 			_fall()
 		FALL, MIX:
 			if not _landed:
 				audio.play("land")
-			if _depth < _waves.size():
+			if _depth < _waves.size() and _waves[_depth].get("bonus",false):
+				_charge()
+			elif _depth < _waves.size():
 				_flash()
 			elif board.won():
 				_phase(FINISH,0.52)
@@ -345,7 +403,10 @@ func _process(delta: float) -> void:
 			hud_changed.emit()
 	if state != IDLE:
 		_elapsed += delta
-		if state == FALL and not reduced:
+		if _bonus:
+			bonus_age += delta
+			hud_changed.emit()
+		elif state == FALL and not reduced:
 			hud_changed.emit()
 		if _elapsed >= _length:
 			_step()
@@ -408,6 +469,18 @@ func _draw() -> void:
 			if code >= 10:
 				scale_by *= 0.91+pulse*0.07
 				pos.y += (pulse-.5)*unit*.047
+		elif state == CHARGE:
+			var index: int = _wave.sources.find(i)
+			if code >= 10 or index >= 0:
+				var phase := smoothstep(0.,1.,t) if code>=10 else _flight_time(index,t)
+				var strength := smoothstep(.63,1.,phase)
+				_aura(pos,unit*(.59+.58*strength),Color(GOLD,.23+.57*strength))
+				if not reduced:
+					scale_by += .16*strength
+					stretch = Vector2(1.+.12*strength,1.-.11*strength)
+					for j in 3:
+						var v := Vector2.from_angle(j*TAU/3.+phase*1.7)
+						sparkle(pos+unit*(.85-.47*phase)*v,unit*.16*phase,LIGHT)
 		elif state in [DEAL,MIX]:
 			var delay := 0.26*float(i/board.w)/board.h + 0.12*absf((i%board.w+0.5)/board.w-0.5)
 			var show := clampf((t-delay)/.66,0,1)
@@ -461,6 +534,14 @@ func _draw() -> void:
 					tint.a = clampf((pos.y+unit*.23)/unit/.73,0,1)
 					if tint.a == 0:
 						continue
+				# The score-only refill may change a falling survivor to
+				# prevent an endless automatic match. Dissolve it in flight.
+				var origin := i-rows*board.w
+				if _bonus and origin>=0 and _wave.before[origin]!=code and flight<1.:
+					var mix_amount := smoothstep(.16,.84,flight)
+					jewel(pos,_wave.before[origin],size,Color(1,1,1,1.-mix_amount),stretch)
+					tint.a *= mix_amount
+					_aura(pos,unit*.76,Color(GOLD,sin(mix_amount*PI)*.72))
 				if flight>.70 and flight<1.0 and rows>1:
 					jewel(pos-Vector2(0,unit*.23),code,size,Color(1,1,1,.17),stretch)
 				if hit>0 and hit<.6 and rows>1:
@@ -497,6 +578,8 @@ func _draw() -> void:
 				draw_polyline(PackedVector2Array([tail+v.orthogonal()*unit*0.17,tip,tail-v.orthogonal()*unit*0.17]),c,thick,true)
 		else:
 			draw_circle(center(hint[0]),unit*(0.35+pulse*0.16),PEARL,false,3,true)
+	elif state == CHARGE and not reduced:
+		_send_suns(t)
 	elif state == FLASH and not reduced:
 		_effects(t)
 	elif state == FALL and not reduced:
@@ -507,7 +590,7 @@ func _draw() -> void:
 		if gain >= 100:
 			var p := center_hit + Vector2(0,-unit*(0.16+0.47*t))
 			text_at("+%d" % gain,p,36,Color(LIGHT,1-t*t),false,200,8)
-	if state in [FLASH,FALL] and _depth >= 3 and not reduced:
+	if state in [FLASH,FALL] and (_depth >= 3 or _bonus) and not reduced:
 		# Follow the silhouette itself with racing glints.
 		var amount := t*.5 + (.5 if state==FALL else 0.)
 		for path in _floor.rails:
@@ -518,6 +601,34 @@ func _draw() -> void:
 				var sweep: Vector2 = path[j]
 				_aura(sweep,unit*.79,Color(Styles.LIGHT[look],.66))
 				sparkle(sweep,unit*.23,LIGHT)
+
+
+func _flight_time(index: int, t: float) -> float:
+	var start := .06+.43*index/maxf(1.,_wave.spent)
+	return clampf((t-start)/.51,0.,1.)
+
+
+func _send_suns(t: float) -> void:
+	for k in _wave.sources.size():
+		var f := _flight_time(k,t)
+		if f<=0. or f>=1.:
+			continue
+		var end := center(_wave.sources[k])
+		var r := unit*(.10+.065*sin(f*PI))
+		var start := move_origin
+		var bend := Vector2(unit*(.3+k%4*.35),-unit*2.3)
+		var a := start+bend
+		var b := end+Vector2(-bend.x,-unit*.74)
+		var head := start.bezier_interpolate(a,b,end,f)
+		var prev := head
+		for j in range(1,10):
+			var tail := start.bezier_interpolate(a,b,end,maxf(0.,f-j*.018))
+			var w := 1.-j*.10
+			draw_line(prev,tail,Color(GOLD,.86*w),r*w,true)
+			prev = tail
+		_aura(head,r*4.9,Color(GOLD,.92))
+		draw_circle(head,r,LIGHT,true,-1,true)
+		sparkle(head,r*1.93,PEARL)
 
 
 func _collect(t: float) -> void:

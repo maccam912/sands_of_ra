@@ -61,8 +61,8 @@ func load_data() -> void:
 	var state: Dictionary = data.get("saved", {})
 	if state.get("level") == current:
 		var board := Board.new()
-		if board.restore(state) and not board.won():
-			saved = state
+		if board.restore(state) and not board.won() and not board.lost():
+			saved = board.save_state()
 			var move: Dictionary = data.get("highlight", {})
 			var replay := Board.new()
 			if move.get("a") is int and move.get("b") is int and replay.restore(move.get("state", {})) and replay.level == current:
@@ -99,9 +99,7 @@ func _rating(level: int, best: Dictionary) -> int:
 	if not best.has("stars"):
 		# Old records predate ratings. Evaluate moves against their original
 		# par and cache the result so drawing a page never regenerates boards.
-		var legacy := Board.new()
-		legacy.start(level, 1)
-		best.stars = Board.star_count(best.moves, legacy.par)
+		best.stars = Board.star_count(best.moves, Board.original_par(level,1))
 	return best.stars
 
 
@@ -145,7 +143,7 @@ func equip(id: int) -> bool:
 
 func finish(board: Board) -> bool:
 	earned = 0
-	if not board.won() or board.level < 1 or board.level > current:
+	if not board.won() or board.moves>board.limit or board.level < 1 or board.level > current:
 		return false
 	var best := _best(board.level)
 	var previous := stars(board.level)

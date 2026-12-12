@@ -92,6 +92,20 @@ func _pulse(ms: int, strength: float) -> void:
 
 func play(cue: String) -> void:
 	match cue:
+		"rest":
+			# Warm, low notes resolve the turn, even on a near miss.
+			_sound(SAND,-23,.72)
+			_note(-5,-15)
+			_note(0,-16,.18)
+		"bonus":
+			_sound(BLOOM,-23,.79)
+			_note(7,-12)
+			_note(10,-13,.075)
+			_note(15,-15,.16)
+		"charge":
+			_sound(SAND,-24,1.15)
+			_note(12,-15)
+			_note(17,-17,.092)
 		"travel":
 			_sequence += 1
 			# Stretch one brush of sand across the half-second transition.

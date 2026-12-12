@@ -2,8 +2,8 @@ extends "res://scripts/art.gd"
 ## Slide cards around a common center. Keep the scrim separate so that
 ## browsing the gallery or the guide never exposes the underlying board.
 const TITLES := {"pause":"Paused", "settings":"Settings", "restart":"Start over?",
-	"guide":"Power guide", "pairs":"Power pairs", "basics":"How to play", "win":"Level complete"}
-const HEIGHTS := {"pause":940, "settings":780, "restart":448, "guide":1020, "pairs":993, "basics":935, "win":976}
+	"guide":"Power guide", "pairs":"Power pairs", "basics":"How to play", "win":"Level complete", "loss":"Out of moves"}
+const HEIGHTS := {"pause":962, "settings":780, "restart":448, "guide":1020, "pairs":993, "basics":1030, "win":1030, "loss":830}
 
 var game
 var stack: Array[String] = []
@@ -107,7 +107,7 @@ func open(page: String, celebrate := true) -> void:
 	if page == "themes":
 		var reward := _reward() if active() and stack.back()=="win" else 0
 		theme = reward if reward else game.profile.chosen
-	if page != "win":
+	if page not in ["win","loss"]:
 		game.audio.play("open")
 	game.field.cancel_touch()
 	game.field.set_process(false)
@@ -118,17 +118,25 @@ func open(page: String, celebrate := true) -> void:
 func back() -> void:
 	if not active() or busy:
 		return
-	if stack.back() == "win":
+	if stack.back() in ["win","loss"]:
 		game.travel(game.home,true)
 		return
 	game.audio.play("close")
 	if stack.size()>1:
 		_change(func(): stack.pop_back(),-1)
 		return
+	_dismiss()
+
+
+func _dismiss(after := Callable()) -> void:
 	busy = true
 	_motion = create_tween()
 	_motion.tween_method(_pose.bind(0,true),1.,0.,0.21)
-	_motion.tween_callback(hide_all)
+	_motion.tween_callback(func():
+		hide_all()
+		if after.is_valid():
+			after.call()
+	)
 
 
 func activate(action: String) -> void:
@@ -141,6 +149,9 @@ func activate(action: String) -> void:
 		"continue": game.travel(game.start.bind(profile.current))
 		"next": game.travel(game.start.bind(game.board.level+1))
 		"again": game.travel(game.start.bind(game.board.level,true))
+		"undo":
+			if stack.back()=="loss" and not game.history.is_empty():
+				_dismiss(game._undo)
 		"watch": game.travel(game.watch_highlight,true)
 		"settings", "guide", "restart", "map", "themes": open(action)
 		"basics", "pairs", "powers":
@@ -193,7 +204,7 @@ func _process(delta: float) -> void:
 		return
 	clock += delta
 	_frame += delta
-	if stack.back() in ["win","map","themes","guide","pairs"] and (_age < 1.6 or _frame > 1.0/45):
+	if stack.back() in ["win","loss","map","themes","guide","pairs"] and (_age < 1.6 or _frame > 1.0/45):
 		_frame = 0
 		queue_redraw()
 
@@ -224,6 +235,7 @@ func _draw() -> void:
 			button("back",Vector2(220,base+324),"Keep playing",284,true,86,27)
 			button("again",Vector2(513,base+324),"Restart",243,false,86,28)
 		"win": _win(base)
+		"loss": _loss(base)
 		"guide": _guide(base)
 		"pairs": _pairs(base)
 		"basics": _basics(base)
@@ -239,15 +251,49 @@ func _draw() -> void:
 func _pause(base: float) -> void:
 	var b = game.board
 	text_at("Level %d   ·   %s" % [b.level,b.shape_name],Vector2(360,base+195),34)
-	text_at("Three stars in %d moves   ·   Two in %d" % [b.par,(b.par*7+4)/5],Vector2(360,base+247),27,MUTED)
+	for i in 3:
+		var p := Vector2(176+184*i,base+256)
+		count_stars(p,32,3-i)
+		text_at("%d moves" % [b.par,b.two_star_limit(),b.limit][i],p+Vector2(0,40),26,PEARL)
 	var best: Dictionary = game.profile.record(b.level)
-	var msg := "Unlimited moves   ·   Saves after every turn"
+	var msg := "%d %s left   ·   Free retries" % [b.left(),"move" if b.left()==1 else "moves"]
 	if not best.is_empty():
 		msg = "Best   ·   %d moves   ·   %d points" % [best.moves,best.score]
-	text_at(msg,Vector2(360,base+293),26,JADE)
+	text_at(msg,Vector2(360,base+347),26,JADE)
 	for i in 6:
-		button(["back","guide","themes","settings","restart","home"][i],Vector2(360,base+388+92*i),
+		button(["back","guide","themes","settings","restart","home"][i],Vector2(360,base+435+88*i),
 			["Resume","Guide","Themes","Settings","Restart","Title screen"][i],420,i==0,76)
+
+
+func _loss(base: float) -> void:
+	var b = game.board
+	text_at("Level %d   ·   %s" % [b.level,b.shape_name],Vector2(360,base+200),34,PEARL,false,544)
+	var width := minf(219.,552./b.goals.size())
+	for i in b.goals.size():
+		var g: Dictionary = b.goals[i]
+		var p := Vector2(360+width*(i-(b.goals.size()-1)*.5),base+315)
+		var done: bool = g.done==g.need
+		var hue := JADE if done else LIGHT
+		var extent := Vector2(width-8,148)
+		glass(Rect2(p-extent*.5,extent),26,Color(hue,.06),Color(hue,.22),2)
+		if g.kind=="collect":
+			jewel(p-Vector2(0,31),g.color,52)
+		else:
+			text_at(game.LABELS[g.kind],p-Vector2(0,29),26,hue,false,width-26)
+		if done:
+			glyph(p+Vector2(0,19),"check",16,JADE)
+		else:
+			text_at("%s / %s" % [g.done,g.need],p+Vector2(0,16),30,PEARL,false,width-22)
+		var r := Rect2(p.x-width*.36,p.y+48,width*.72,5)
+		draw_rect(r,Color(hue,.13))
+		r.size.x *= float(g.done)/g.need * (1. if game.profile.reduced else smoothstep(.10,.56,_age))
+		draw_rect(r,hue)
+	text_at("%d moves   ·   %d points" % [b.moves,b.score],Vector2(360,base+439),28,MUTED)
+	button("again",Vector2(360,base+540),"Try again",504,true,90,36)
+	if not game.history.is_empty():
+		button("undo",Vector2(360,base+641),"Undo last move",504,false,79,30)
+	button("guide",Vector2(229,base+739),"Guide",243,false,78,27)
+	button("home",Vector2(491,base+739),"Title screen",243,false,78,27)
 
 
 func _settings(base: float) -> void:
@@ -310,10 +356,20 @@ func _win(base: float) -> void:
 			sparkle(p+Vector2(32,-28),6+shine*4,Color(PEARL,.72+.26*shine))
 	var delta := "+%d   ·   " % profile.earned if profile.earned>0 else ""
 	text_at("%s%d %s collected" % [delta,profile.total_stars,"star" if profile.total_stars==1 else "stars"],Vector2(360,base+355),32,LIGHT)
-	text_at("Level %d   ·   %d moves   ·   Par %d" % [b.level,b.moves,b.par],Vector2(360,base+414),30,PEARL)
-	text_at("%d points   ·   Best cascade  ×%d" % [b.score,b.best_chain],Vector2(360,base+460),26,MUTED)
+	text_at("Level %d   ·   %d of %d moves   ·   Cascade ×%d" % [b.level,b.moves,b.limit,b.best_chain],Vector2(360,base+409),27,MUTED,false,554)
+	text_at("%d points" % b.score,Vector2(360,base+465),41,PEARL)
 	if game.save_failed:
-		text_at("Could not save to storage",Vector2(360,base+500),23,GOLD)
+		text_at("Could not save to storage",Vector2(360,base+518),23,GOLD)
+	elif game.bonus_score>0:
+		var details := PackedStringArray()
+		if b.left()>0:
+			details.append("%d spare %s" % [b.left(),"move" if b.left()==1 else "moves"])
+		if game.bonus_powers>0:
+			details.append("%d %s" % [game.bonus_powers,"power" if game.bonus_powers==1 else "powers"])
+		text_at("Includes +%d from %s" % [game.bonus_score," and ".join(details)],Vector2(360,base+518),26,JADE,false,556)
+	else:
+		text_at("Last move finish",Vector2(360,base+518),26,JADE)
+	base += 54
 	var reward := _reward()
 	var label := "Unlocked   ·   %s" % Styles.NAME[reward] if reward and reward!=profile.chosen else "Themes"
 	button("themes",Vector2(360,base+558),label,514,false,76,30)
@@ -405,16 +461,17 @@ func _basics(base: float) -> void:
 		["Goals","Finish all the goals above the board to move on.","Match on or next to sand to remove a golden layer."],
 		["Powers","Powers still match their original color.","Swipe a prism to pick a color. Tap for the most common."],
 		["Cascades","When new jewels fall into a match, that's a cascade.","Each wave increases your score multiplier."],
-		["Stars","Finish for a star. Meet par for all three.","Use fewer moves to earn missing stars. Play is unlimited."],
+		["Moves","Finish before you run out. Retry or undo for free.","Check the pause menu for each star target."],
+		["Ra’s bounty","On a win, all your remaining powers fire.","Each unused move adds a blast for extra points."],
 	]
 	for i in lines.size():
-		var y := base+191+122*i
+		var y := base+189+119*i
 		var row: Array = lines[i]
 		text_at(row[0],Vector2(360,y),29,GOLD,true)
 		text_at(row[1],Vector2(360,y+36),26,PEARL,false,560)
 		text_at(row[2],Vector2(360,y+68),26,MUTED,false,560)
-	text_at("Pairs",Vector2(132,base+788),22,GOLD)
-	text_at("Powers",Vector2(588,base+788),22,GOLD)
+	text_at("Pairs",Vector2(132,base+881),22,GOLD)
+	text_at("Powers",Vector2(588,base+881),22,GOLD)
 
 
 func _journey() -> void:
@@ -464,4 +521,5 @@ func _journey() -> void:
 		text_at(str(level),p,36,INK if focus else (PEARL if unlocked else MUTED),false,76)
 		if complete:
 			count_stars(p+Vector2(0,41),28,_ratings[i])
-	button("continue",Vector2(360,top+height-92),"Level %d" % game.profile.current,386,true,87)
+	var difficulty := game.Board.Levels.difficulty_for(game.profile.current) as String
+	button("continue",Vector2(360,top+height-92),"Level %d   ·   %s" % [game.profile.current,difficulty],425,true,87)

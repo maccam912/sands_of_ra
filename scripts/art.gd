@@ -184,7 +184,7 @@ func winged_sun(p: Vector2, radius: float, ink: Color) -> void:
 			var a := p+Vector2(d*(1.56-k*.11),-0.22+0.30*k)*radius
 			var b := p+Vector2(d*(5.1-.56*k),-1.02+.55*k)*radius
 			var bend := Vector2(b.x*.54+a.x*.46,a.y)
-			draw_polyline(PackedVector2Array([a,bend,b]),Color(ink,1-k*.10),maxf(1.8,radius*.13),true)
+			draw_polyline(PackedVector2Array([a,bend,b]),Color(ink,ink.a*(1-k*.10)),maxf(1.8,radius*.13),true)
 	for i in range(-3,4):
 		var v := Vector2.UP.rotated(i*.27)
 		draw_line(p+v*radius*1.58,p+v*radius*(2.18 if i==0 else 1.94),ink,1.85,true)

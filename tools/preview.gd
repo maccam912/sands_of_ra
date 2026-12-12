@@ -84,6 +84,22 @@ func run() -> void:
 		# A fast dry run has no audio clock. Preserve normal SFX in the recording.
 		game.profile.volume = 0
 		game.apply_settings()
+	if "--bounty" in OS.get_cmdline_user_args():
+		# A real nine-wave cascade with a spare power and eleven moves.
+		game.profile.current = 3
+		game.profile.total_stars = 6
+		game.start(3,true)
+		await hold(77)
+		await gesture(22,31)
+		await hold(27)
+		await gesture(31,31)
+		if not game.board.won() or game.bonus_score<=0 or game.bonus_powers!=1:
+			push_error("Missing victory bonus")
+			quit(1)
+			return
+		await hold(175)
+		await finish_movie()
+		return
 	await hold(84)
 	await button("play")
 	await hold(63)
@@ -121,6 +137,10 @@ func run() -> void:
 	await hold(30)
 	await gesture(30,31)
 	await hold(50)
+	await finish_movie()
+
+
+func finish_movie() -> void:
 	game.audio.volume = 0
 	await game.create_tween().tween_property(game,"modulate:a",0.0,0.46).finished
 	game.free()

@@ -2,7 +2,7 @@
 
 [Download the latest Android APK](https://github.com/maccam912/sands_of_ra/releases/latest/download/SandsOfRa.apk) · [All builds and checksums](https://github.com/maccam912/sands_of_ra/releases)
 
-A quiet, offline match-three game for audiobook listeners. Unlimited moves, no music, no timers or lives. No ads, purchases, accounts, analytics or network permission.
+A quiet, offline match-three game for audiobook listeners. Take as much time as you want on each move. Retries are free and unlimited. No music, lives, ads, purchases, accounts, analytics or network permission.
 
 <p align="center">
   <img src="docs/screenshots/title.png" width="31%" alt="Sands of Ra title screen">
@@ -12,7 +12,7 @@ A quiet, offline match-three game for audiobook listeners. Unlimited moves, no m
 
 ## Play
 
-Swipe or tap two neighboring jewels to match three in a line or form a square. Finish every goal above the board. Invalid swaps and automatic redeals cost nothing.
+Swipe or tap two neighboring jewels to match three in a line or form a square. Finish every goal before you run out of moves. A swap or power activation costs one move. Cascades, hints, invalid swaps and automatic redeals are free.
 
 | Match | Power | Effect |
 | --- | --- | --- |
@@ -27,11 +27,19 @@ Blasts trigger other powers. Swipe two powers together for a combo. A falcon can
 
 Clear a jewel on or beside golden sand to remove a layer. Loose grains that bounce between jewels are decorative. **Reduce motion** quiets the scenery, hides flying grains and shortens animations. Settings also control vibration, hints and sound.
 
+## Moves and Ra’s bounty
+
+The ring at the bottom shows how many moves remain. Pause to see the exact one-, two- and three-star targets. Your last move plays out in full, including every cascade. If any goals remain, undo the move or retry the same deal. Returning to the title after a loss gives you a fresh attempt.
+
+**On a win, leftover powers fire automatically.** Every spare move then sends a little sun from the counter into the board to trigger another blast. Each volley scores 20 points per distinct jewel hit and 30 per power fired. The game saves the whole reward before playback. Tap **See results** to skip the animation and keep the points.
+
+The [results screen](docs/screenshots/bounty.png) shows the bonus breakdown. Replaying the best cascade shows your actual move and never awards the bonus twice.
+
 ## Journey and stars
 
 Journey generates puzzles from their level numbers. Each cycle visits 30 silhouettes, including the Winged Scarab, Ankh and Crescent Moon. Seven goal types build in difficulty over 130 levels, with easier boards along the way. Every tenth level starts with two powers.
 
-- Finish for one star and the next level. Earn two within 140% of par, rounded up, or three at par or better.
+- Finish for one star and the next level. Earn three stars at par or better. The two-star cutoff is halfway between par and the move limit, rounded down.
 - Replay previous levels without disturbing your current puzzle. Only improvements add stars.
 - **Themes** unlock at 3, 8, 16, 28, 45 and 70 stars. You keep your stars. Pick a sky and effects or let **Voyage** cycle through seven landscapes.
 
@@ -39,7 +47,7 @@ Progress saves after every move. **Undo** goes back 48 moves on the open board. 
 
 ## Install and update
 
-**Install the signed APK over the existing app** to keep local saves. An unfinished v0.1.8192 puzzle retains its layout, refills and replay. Earlier wins earn stars against their original par. Fresh starts use the new boards.
+**Install the signed APK over the existing app** to keep local saves. Unfinished puzzles from the unlimited-move releases retain their layout, refills and replay. They get a one-time allowance of remaining moves so the upgrade cannot immediately end a run. Earlier stars and unlocked themes carry over.
 
 Supports ARM64 and ARMv7. Android 11+ receives a 120 Hz request. Actual refresh rates depend on hardware and power settings.
 
@@ -53,9 +61,11 @@ python3 tools/run_tests.py
 godot --headless --script tests/rules.gd -- --balance
 ```
 
-The standard suite boots the game, simulates 480 games and checks rules, audio, saves and touch controls. The extended survey completed all 1,920 simulations across four strategies and 480 levels. The [bot using only visible jewels](tests/visible_player.gd) averaged 7.9 moves on levels 1–30 and 15.7 after level 120, earning three stars on 66% of levels.
+The standard suite boots the game and checks the rules, bonus, audio, saves and touch controls. The extended survey tested 3,360 attempts across four strategies and 480 levels. All 480 had a verified three-star solution. The mixed strategy, which picks a random legal move 60% of the time and otherwise takes a hint, won 93% on levels 1–30, 80% on 31–90 and 62% on 91–480. Within that last group, it won 93% on Gentle, 61% on Steady and 37% on Tricky. These are simulation results. Run `godot --headless --script tests/finale.gd -- --stress` to check bonus accounting over 5,000 layouts.
 
-For screenshots, run `godot --resolution 540x1100 --script tools/capture.gd` with a graphical display. It uses a disposable profile and writes previews under `build/`. To record the opening, a theme unlock and two later combos, run `godot --fixed-fps 60 --write-movie build/preview.avi --script tools/preview.gd` after creating the build directory.
+Fresh levels get a move budget based on their goals, progression and difficulty. The game checks legal routes on private copies before you see the board, leaving the actual refill stream intact. If two deals defeat the bounded search, a verified clear-30 puzzle keeps the silhouette playable. Difficulty stays fixed during play and on retries.
+
+For screenshots, run `godot --resolution 540x960 --script tools/capture.gd` with a graphical display. It uses a disposable profile and writes previews under `build/`. To record the opening, a theme unlock and two later combos, run `godot --fixed-fps 60 --write-movie build/preview.avi --script tools/preview.gd` after creating the build directory. Append `-- --bounty` to record a nine-wave win on the Great Pyramid instead.
 
 ## Android releases
 

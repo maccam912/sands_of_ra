@@ -358,6 +358,28 @@ const OPENING := [
 const TASKS := ["collect", "sand", "clear", "make", "fire", "cascade", "score"]
 
 
+static func difficulty_for(n: int) -> String:
+	if n <= 4 or n % 10 in [1, 6]:
+		return "Gentle"
+	if n >= 14 and n % 10 in [5, 9]:
+		return "Tricky"
+	return "Steady"
+
+
+# Return the three-star target and total turns. The first ten boards give
+# space to experiment. Later relief boards are generous after tighter ones.
+static func targets(n: int, original: int) -> Vector2i:
+	if n <= 10:
+		return Vector2i(original, original + 4)
+	match difficulty_for(n):
+		"Gentle":
+			return Vector2i(original - 1, original + 5)
+		"Tricky":
+			return Vector2i(original - 5, original - 1)
+		_:
+			return Vector2i(original - 3, original + 3)
+
+
 static func shape_for(n: int) -> String:
 	# Every cycle visits every silhouette once. Rotate the five families of
 	# six within themselves after each cycle, keeping repeats 25+ boards apart.

@@ -16,6 +16,8 @@ func _initialize() -> void:
 	_persistence()
 	_legacy()
 	_stars()
+	_move_limits()
+	_clear_fallback()
 	_generation()
 	_survey(480 if "--balance" in OS.get_cmdline_user_args() else 120)
 	print("%d rules checks, %d failures" % [checks, failures])
@@ -226,11 +228,82 @@ func _stars() -> void:
 		var upper := ceili(n * 7.0 / 5.0)
 		_check(Board.star_count(upper, n) == 2, "Last two-star turn counts")
 		_check(Board.star_count(upper + 1, n) == 1, "Unlimited moves still earn a star")
-	b.moves = 100
-	while not b.won() and b.moves < 160:
+	b.goals[0].done = b.goals[0].need
+	for turns in range(1, b.limit + 1):
+		b.moves = turns
+		var expected := 3 if turns <= b.par else 2 if turns <= b.two_star_limit() else 1
+		_check(b.stars() == expected, "Live rating uses the move budget")
+	_check(not b.lost() and b.stars() == 1, "Win on the final move takes precedence")
+	_check(b.hint().is_empty() and b.play(40, 31).is_empty(), "No moves after a win")
+
+
+func _move_limits() -> void:
+	var b := Board.new()
+	var restored := Board.new()
+	b.start(1)
+	_check(b.moves == 0 and b.left() == b.limit, "Whole move allowance is available")
+	var start := b.save_state()
+	b.moves = b.limit - 1
+	_check(b.play(0, 1).is_empty() and b.left() == 1, "Bad swaps do not spend moves")
+	_check(not b.play(40, 31).is_empty() and b.left() == 0 and b.lost(), "Last legal move can lose")
+	var loss := b.save_state()
+	_check(b.play(31, 31).is_empty() and b.hint().is_empty() and b.save_state() == loss, "Lost board is locked")
+	_check(restored.restore(loss) and restored.lost(), "Saving and loading cannot reset an exhausted budget")
+	b.start(1)
+	_check(start == b.save_state(), "Retry repeats the exact deal, drops, par and limit")
+	for generation in [1, 2]:
+		for n in [1, 4, 35, 4021]:
+			b.start(n, generation)
+			_check(b.difficulty == Board.Levels.difficulty_for(n), "Map and board difficulty agree")
+			var gesture := b.hint()
+			b.play(gesture[0], gesture[1])
+			var old := b.save_state()
+			old.erase("limit")
+			old.erase("par")
+			old.moves = 136
+			_check(restored.restore(old), "Accept a save from unlimited play")
+			_check(restored.left() >= 3 and not restored.lost(), "No loss just for upgrading")
+			_check(restored.cells == b.cells and restored.sand == b.sand, "Upgrade preserves the board")
+			var migrated := restored.save_state()
+			_check(b.restore(migrated) and migrated == b.save_state(), "Migration budget only granted once")
+	_check(Board.original_par(1, 1) == 8 and Board.original_par(1, 2) == 7, "Original par remains available")
+	var impossible := _fixture()
+	impossible.goals[0].need = 100000000
+	var before := impossible.save_state()
+	var fallback := impossible._budget()
+	_check(fallback.x == Board.PROBE_LIMIT and fallback.y > fallback.x, "Bounded planning for a pathological objective")
+	_check(impossible.save_state() == before, "Budget probes cannot change drops or progress")
+
+
+func _clear_fallback() -> void:
+	# Force both bounded searches to fail without changing any actual level
+	# definition. Use a sand board with a power to check the retained gift.
+	var b := Board.new()
+	b._prepare(3, Board.VERSION)
+	var shape := b.shape_name
+	var gifts := b.cells.map(func(code): return code / 10)
+	b.goals[0].need = 100000000
+	Board._budgets.clear()
+	b._set_budget()
+	var initial := b.save_state()
+	_check(initial.clear_fallback and b.goals.size() == 1 and b.goals[0].kind == "clear", "Failed deals switch to a clear goal")
+	_check(b.goals[0].need == 30 and b.sand.count(0) == b.sand.size(), "No stale sand remains")
+	_check(b.shape_name == shape and b.cells.map(func(code): return code / 10) == gifts, "Fallback retains shape and power positions")
+	b.start(3)
+	_check(b.save_state() == initial, "Cached fallback retry has identical cells, goal and drops")
+	Board._budgets.clear()
+	var restored := Board.new()
+	_check(restored.restore(initial), "Fallback highlight loads without a cache")
+	for step in b.par:
 		var m := b.hint()
-		b.play(m[0], m[1])
-	_check(b.won() and b.stars() == 1, "Progress after par is unrestricted")
+		_check(b.play(m[0], m[1]) == restored.play(m[0], m[1]), "Fallback replay preserves drops")
+		var state := b.save_state()
+		_check(restored.restore(state) and restored.save_state() == state, "Fallback save round trip")
+		if b.won():
+			break
+	_check(b.won() and b.stars() == 3, "The verified hint route earns all three stars")
+	b.start(3)
+	_check(not b.save_state().clear_fallback and b.goals[0].kind == "sand", "Regular starts use the original objective")
 
 
 func _check_shape(b: Board) -> void:
@@ -259,7 +332,7 @@ func _generation() -> void:
 	var shapes := {}
 	var kinds := {}
 	for n in range(1, 1001):
-		b.start(n)
+		b._prepare(n, Board.VERSION)
 		var shape := ""
 		var layers := 0
 		for i in b.cells.size():
@@ -279,87 +352,140 @@ func _generation() -> void:
 	_check(shapes.size() == Board.Levels.SHAPES.size() and kinds.size() == 7, "All shapes and objectives appear")
 
 
-func _survey(count: int) -> void:
-	# Same casual policy and local RNG seed per level for the short and
-	# extended surveys. Stars and completion length are tracked separately.
-	var b := Board.new()
-	var rng := RandomNumberGenerator.new()
+func _random_move(b: Board, rng: RandomNumberGenerator) -> Array:
+	var legal := []
+	for i in b.cells.size():
+		for j in [i, i + 1, i + b.w]:
+			if b._valid(i, j):
+				legal.append([i, j])
+	return legal[rng.randi_range(0, legal.size() - 1)]
+
+
+func _attempt(b: Board, strategy: String, n: int, seed_id: int) -> Dictionary:
 	var player := VisiblePlayer.new()
-	for strategy in ["Visible", "Hints", "Mixed", "Random"]:
-		var random_rate: float = {"Visible": 0.0, "Hints": 0.0, "Mixed": 0.6, "Random": 1.0}[strategy]
-		var total_moves := 0
-		var at_par := 0
-		var chains := 0
-		var max_depth := 0
-		var longest := 0
-		var periods := {}
-		var lengths := []
-		var long_count := 0
-		for n in range(1, count + 1):
-			b.start(n)
-			rng.seed = 101 * n + roundi(100 * random_rate)
-			player.rng.seed = 167 * n
-			var first_power := 0
-			var first := []
-			while not b.won() and b.moves < 150:
-				var m := []
-				if strategy == "Visible":
-					m = player.choose(b)
-				elif random_rate >= rng.randf():
-					var legal := []
-					for i in b.cells.size():
-						for j in [i, i + 1, i + b.w]:
-							if b._valid(i, j):
-								legal.append([i, j])
-					m = legal[rng.randi_range(0, legal.size() - 1)]
-				else:
-					m = b.hint()
-				if m.is_empty():
-					_check(false, "No legal move at level %d" % n)
-					return
-				var waves := b.play(m[0], m[1])
-				if b.moves == 1:
-					first = m
-				if first_power == 0 and waves.any(func(wave): return not wave.created.is_empty()):
-					first_power = b.moves
-				if waves.is_empty():
-					_check(false, "Illegal suggestion at level %d" % n)
-					return
-				_check(waves.back().after == b.cells and waves.back().goals == b.goals, "Snapshots finish at committed state")
-				_check(b._groups().is_empty(), "Settled after every move")
-				chains += int(waves.size() >= 4)
-				max_depth = maxi(max_depth, waves.size())
-			_check(b.won(), "Can finish level %d" % n)
-			if strategy == "Visible" and n == 1:
-				_check(first_power == 1, "Opening power easy to spot without hints")
-			at_par += int(b.moves <= b.par)
-			longest = maxi(longest, b.moves)
-			lengths.append(b.moves)
-			long_count += int(b.moves > 30)
-			if strategy == "Visible" and (n <= 10 or b.moves > 32) and count > 120:
-				print("L%d %s %d/%d colors %d first %s first power %d " % [n, b.shape_name, b.moves, b.par, b.colors, first, first_power], b.goals.map(func(g): return g.kind + str(g.need)))
-			total_moves += b.moves
-			var period := mini((n - 1) / 30, 4)
-			if not periods.has(period):
-				periods[period] = {"count": 0, "moves": 0, "stars": [0, 0, 0, 0]}
-			var stats: Dictionary = periods[period]
-			stats.count += 1
-			stats.moves += b.moves
-			stats.stars[b.stars()] += 1
-		_check(periods[0].moves * 1.3 < periods[3].moves, "Later levels take more moves")
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 101 * n + 60 + 4957 * seed_id
+	player.rng.seed = 167 * n + 7549 * seed_id
+	var chains := 0
+	var first_power := 0
+	while not b.won() and not b.lost():
+		var m := []
 		if strategy == "Visible":
-			_check(long_count * 100 / count < 8, "Tactical play rarely needs more than 30 moves")
-			_check(periods[0].stars[3] > periods[3].stars[3], "Optional par gets harder")
-		if strategy == "Hints":
-			_check(periods[0].stars[3] >= 22, "Gentle introduction")
-			_check(at_par * 100 / count >= 55, "Three stars attainable on most levels by following hints")
-		_check(total_moves >= count * 6 and total_moves <= count * 30, "Reasonable length")
-		_check(chains * 100 / total_moves >= 4, "Frequent spectacular cascades")
-		lengths.sort()
-		print("%s, %d boards, %.2f moves, P90 %d, max %d, %d over 30 moves, %d%% at par, %d%% chains of 4+, longest %d" % [
-			strategy, count, float(total_moves) / count, lengths[count * 9 / 10], longest, long_count, at_par * 100 / count, chains * 100 / total_moves, max_depth])
-		for p in periods:
-			var s: Dictionary = periods[p]
-			print("  %d–%d, %.1f moves, %d%% / %d%% / %d%% with 3 / 2 / 1 stars" % [
-				p * 30 + 1, p * 30 + s.count, float(s.moves) / s.count, s.stars[3] * 100 / s.count,
-				s.stars[2] * 100 / s.count, s.stars[1] * 100 / s.count])
+			m = player.choose(b)
+		elif strategy == "Random" or (strategy == "Mixed" and rng.randf() < 0.60):
+			m = _random_move(b, rng)
+		elif strategy == "Alternate":
+			m = b._suggest(true)
+		elif strategy == "Alternating":
+			m = b._suggest(b.moves % 2 == 1)
+		else:
+			m = b.hint()
+		if m.is_empty():
+			_check(false, "No legal move at level %d" % n)
+			break
+		var waves := b.play(m[0], m[1])
+		if waves.is_empty():
+			_check(false, "Illegal move at level %d" % n)
+			break
+		if first_power == 0 and waves.any(func(wave): return not wave.created.is_empty()):
+			first_power = b.moves
+		_check(waves.back().after == b.cells and waves.back().goals == b.goals, "Snapshots finish at committed state")
+		_check(b._groups().is_empty(), "Settled after every move")
+		chains += int(waves.size() >= 4)
+	_check(b.moves <= b.limit and (b.lost() != b.won()), "Exactly one terminal result")
+	if strategy == "Visible" and n == 1:
+		_check(first_power == 1, "Opening power easy to spot without hints")
+	return {"chains": chains, "moves": b.moves, "stars": b.stars(), "left": b.left(), "depth": b.best_chain}
+
+
+func _new_stats() -> Dictionary:
+	return {"count": 0, "moves": 0, "wins": 0, "chains": 0, "depth": 0, "lengths": [], "left": 0, "stars": [0, 0, 0, 0]}
+
+
+func _add(stats: Dictionary, result: Dictionary) -> void:
+	stats.count += 1
+	stats.moves += result.moves
+	stats.wins += int(result.stars > 0)
+	stats.stars[result.stars] += 1
+	stats.chains += result.chains
+	stats.depth = maxi(stats.depth, result.depth)
+	stats.lengths.append(result.moves)
+	stats.left += result.left
+
+
+func _report(label: String, stats: Dictionary) -> void:
+	var lengths: Array = stats.lengths
+	lengths.sort()
+	var attempts: int = stats.count
+	print("%s  %d/%d wins (%.1f%%), 3/2/1 stars %d/%d/%d, avg %.1f moves, P90 %d, max %d, avg %.1f spare, %.1f%% chains of 4+, longest %d" % [
+		label, stats.wins, attempts, 100.0 * stats.wins / attempts, stats.stars[3], stats.stars[2], stats.stars[1],
+		float(stats.moves) / attempts, lengths[attempts * 9 / 10], lengths.back(), float(stats.left) / maxi(1, stats.wins),
+		100.0 * stats.chains / stats.moves, stats.depth])
+
+
+func _survey(count: int) -> void:
+	var b := Board.new()
+	var results := {}
+	var times := []
+	var cached := []
+	var labels := ["Gentle", "Steady", "Tricky"]
+	var strategies := ["Visible", "Hints", "Mixed", "Random"]
+	var repetitions := 4 if count > 120 else 1
+	for style in strategies:
+		results[style] = {"All": _new_stats(), "1–30": _new_stats(), "31–90": _new_stats(), "91+": _new_stats()}
+		for name in labels:
+			results[style][name] = _new_stats()
+			results[style][name + " 91+"] = _new_stats()
+	Board._budgets.clear()
+	for n in range(1, count + 1):
+		var t := Time.get_ticks_usec()
+		b.start(n)
+		times.append(Time.get_ticks_usec() - t)
+		var first := b.save_state()
+		_check(b.par > 0 and b.par < b.two_star_limit() and b.two_star_limit() < b.limit, "Every rating has a turn range")
+		var verified := false
+		var group := "1–30" if n < 31 else "31–90" if n < 91 else "91+"
+		for style in strategies:
+			for i in (repetitions if style == "Mixed" else 1):
+				t = Time.get_ticks_usec()
+				b.start(n)
+				cached.append(Time.get_ticks_usec() - t)
+				_check(first == b.save_state(), "Identical new board and move budget")
+				var result := _attempt(b, style, n, i)
+				for band in ["All", group, b.difficulty]:
+					_add(results[style][band], result)
+				if n >= 91:
+					_add(results[style][b.difficulty + " 91+"], result)
+				if style == "Hints":
+					verified = result.stars == 3
+		if not verified:
+			b.start(n)
+			verified = _attempt(b, "Alternate", n, 0).stars == 3
+		if not verified:
+			b.start(n)
+			verified = _attempt(b, "Alternating", n, 0).stars == 3
+		_check(verified, "At least one verified route to 3 stars for level %d" % n)
+		_check(Board._budgets.size() <= Board.BUDGET_CACHE_SIZE, "Move budget cache is bounded")
+		if count > 120 and (n <= 10 or b.limit > 35):
+			print("L%d %s %s par %d / two %d / limit %d" % [n, b.shape_name, b.difficulty, b.par, b.two_star_limit(), b.limit])
+	times.sort()
+	cached.sort()
+	print("Cold deal incl. validation P50/P95/max %d/%d/%d us. Cached P95 %d us" % [
+		times[count / 2], times[count * 95 / 100], times.back(), cached[cached.size() * 95 / 100]])
+	for style in strategies:
+		var by_band: Dictionary = results[style]
+		_report(style, by_band.All)
+		for band in ["1–30", "31–90", "91+", "Gentle", "Steady", "Tricky"]:
+			_report("  " + band, by_band[band])
+		if count > 120:
+			for label in labels:
+				_report("  " + label + " 91+", by_band[label + " 91+"])
+		_check(by_band.All.chains * 100 / by_band.All.moves >= 4, "Frequent spectacular cascades")
+	var mixed: Dictionary = results.Mixed
+	_check(mixed["1–30"].wins >= 0.8 * mixed["1–30"].count, "Casual opening is forgiving")
+	_check(mixed["91+"].wins >= 0.5 * mixed["91+"].count, "Later boards allow casual wins")
+	_check(mixed["91+"].wins < 0.8 * mixed["91+"].count, "Later boards retain challenge")
+	for i in 2:
+		var easy: Dictionary = mixed[labels[i]]
+		var hard: Dictionary = mixed[labels[i + 1]]
+		_check(easy.wins * hard.count > hard.wins * easy.count, "Difficulty predicts win rates")

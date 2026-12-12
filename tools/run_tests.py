@@ -30,6 +30,7 @@ if __name__ == "__main__":
     check("--import")
     check("--quit-after", "6")
     check("--script", "tests/rules.gd", expected="CHECKS PASSED")
+    check("--script", "tests/finale.gd", expected="CHECKS PASSED")
     check("--script", "tests/audio.gd", expected="mute passed")
     check("--script", "tests/profile.gd", expected="CHECKS PASSED")
     check("--script", "tests/sand.gd", expected="CHECKS PASSED")

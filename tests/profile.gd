@@ -14,6 +14,7 @@ func _initialize() -> void:
 	var folder := temporary.get_current_dir()
 	_stars_and_themes(folder.path_join("stars"))
 	_migration(folder.path_join("legacy"))
+	_limit_migration(folder.path_join("open-ended"))
 	var profile := _load(folder)
 	_check(profile.current == 1 and profile.saved.is_empty(), "New voyage")
 	_check(profile.volume == 0.65 and not profile.haptics and not profile.reduced and profile.hints, "Defaults")
@@ -93,7 +94,9 @@ func _stars_and_themes(folder: String) -> void:
 	_check(p.total_stars == 0 and p.earned == 0 and p.chosen == 0, "Star defaults")
 	_check(p.stars(1) == 0 and p.unlocked(0) and not p.equip(1), "No premature unlock")
 	_check(not p.unlocked(-1) and not p.equip(Profile.COSTS.size()), "Out-of-range themes rejected")
-	_check(p.finish(_win(1, 100, 3500, 1)) and p.earned == 1 and p.total_stars == 1, "Relaxed clear earns a star")
+	var maximum := _win(1, 1, 3500, 1).limit
+	_check(not p.finish(_win(1, maximum+1, 3500, 1)), "Reject an over-budget win")
+	_check(p.finish(_win(1, maximum, 3500, 1)) and p.earned == 1 and p.total_stars == 1, "Last-turn clear earns a star")
 	var board := _win(1, 1, 500, 2)
 	board.moves = board.par + 1
 	_check(p.finish(board) and p.earned == 1 and p.stars(1) == 2, "Only credit improvement")
@@ -111,7 +114,7 @@ func _stars_and_themes(folder: String) -> void:
 	_check(p.unlocked(1) and p.equip(1) and p.total_stars == 3, "Themes never consume stars")
 	_check(not p.equip(2) and p.chosen == 1, "Locked theme cannot change selection")
 	p = _load(folder)
-	_check(p.chosen == 1 and p.finish(_win(1, 100, 8000, 5)), "Selection survives restart")
+	_check(p.chosen == 1 and p.finish(_win(1, maximum, 8000, 5)), "Selection survives restart")
 	_check(p.stars(1) == 3 and p.earned == 0 and p.record(1).score == 8000, "Rating independent of score")
 	for id in range(1, Profile.COSTS.size()):
 		p.total_stars = Profile.COSTS[id] - 1
@@ -125,9 +128,8 @@ func _migration(folder: String) -> void:
 	var p := Profile.new(folder)
 	var records := {}
 	for level in range(1, 4):
-		var b := Board.new()
-		b.start(level, 1)
-		records[level] = {"moves": [b.par, b.par + 1, 100][level - 1], "score": 1000, "chain": 3}
+		var par := Board.original_par(level,1)
+		records[level] = {"moves": [par, par+1, 100][level - 1], "score": 1000, "chain": 3}
 	_check(p._write("profile", {"current": 5, "volume": 0.1}), "Old settings fixture")
 	_check(p._write("records-0", records), "Old records fixture")
 	p = _load(folder)
@@ -142,6 +144,28 @@ func _migration(folder: String) -> void:
 	_corrupt(folder, "profile.bak")
 	p = _load(folder)
 	_check(p.current == 5 and p.total_stars == 10 and p.unlocked(2), "Rebuild stars from mixed records")
+
+
+func _limit_migration(folder: String) -> void:
+	var p := Profile.new(folder)
+	var b := Board.new()
+	b.start(1)
+	b.play(40,31)
+	b.moves = 70
+	var state := b.save_state()
+	state.erase("par")
+	state.erase("limit")
+	p.saved = state
+	_check(p.flush(),"Write a pre-limit save beyond today's cap")
+	p = _load(folder)
+	var live := Board.new()
+	_check(live.restore(p.saved) and live.moves==70 and live.cells==b.cells and live.left()>0,
+		"Existing runs keep their turns and get a new allowance")
+	var allowance := live.left()
+	_check(p.flush() and live.restore(_load(folder).saved) and live.left()==allowance, "Grant the allowance only once")
+	live.moves = live.limit
+	p.saved = live.save_state()
+	_check(p.flush() and _load(folder).saved.is_empty(),"Never resume a dead board")
 
 
 func _load(folder: String) -> Profile:

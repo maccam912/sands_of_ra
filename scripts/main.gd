@@ -1,6 +1,7 @@
 extends "res://scripts/art.gd"
 
 const Board := preload("res://scripts/board.gd")
+const Finale := preload("res://scripts/finale.gd")
 const Profile := preload("res://scripts/profile.gd")
 const Refresh := preload("res://scripts/refresh.gd")
 const LABELS := {
@@ -26,6 +27,8 @@ var passage := preload("res://scripts/passage.gd").new()
 var sky := preload("res://scripts/scenery.gd").new()
 var history := []
 var highlight := {}
+var bonus_score := 0
+var bonus_powers := 0
 var watching := false
 var playing := false
 var save_failed := false
@@ -131,8 +134,10 @@ func flush() -> void:
 
 func _save_board() -> void:
 	if board.level == profile.current:
-		profile.saved = board.save_state()
-		profile.highlight = highlight
+		# Keep the final turn in the live undo stack. A cold start or a
+		# return via the title screen always offers a playable attempt.
+		profile.saved = {} if board.lost() else board.save_state()
+		profile.highlight = {} if board.lost() else highlight
 		flush()
 
 
@@ -141,10 +146,12 @@ func start(level: int, fresh := false) -> void:
 		return
 	playing = true
 	highlight = {}
+	bonus_score = 0
+	bonus_powers = 0
 	watching = false
 	_pending_pause = false
 	history.clear()
-	if fresh or level != profile.current or not board.restore(profile.saved):
+	if fresh or level != profile.current or not board.restore(profile.saved) or board.lost():
 		board.start(level)
 		_save_board()
 	else:
@@ -166,7 +173,7 @@ func home() -> void:
 
 
 func _move(a: int,b: int) -> void:
-	if not playing or watching or field.state != field.IDLE or menus.active():
+	if not playing or watching or field.state != field.IDLE or menus.active() or board.lost() or board.won():
 		return
 	var snapshot := board.save_state()
 	var waves := board.play(a,b)
@@ -181,6 +188,15 @@ func _move(a: int,b: int) -> void:
 		if rank > highlight.get("rank",0):
 			highlight = {"state":snapshot,"a":a,"b":b,"rank":rank,"depth":waves.size(),"points":points}
 		if board.won():
+			# Record the gesture before the celebration. Commit its entire
+			# prize before playback so skipping and closing the app are safe.
+			var before_bonus := board.score
+			var finale := Finale.resolve(board)
+			for wave in finale:
+				if wave.spent == 0:
+					bonus_powers += wave.fired.size()
+			waves.append_array(finale)
+			bonus_score = board.score - before_bonus
 			save_failed = not profile.finish(board)
 		else:
 			_save_board()
@@ -195,10 +211,20 @@ func _settled() -> void:
 	if board.won():
 		audio.play("win")
 		menus.open("win")
+	elif board.lost():
+		audio.play("rest")
+		menus.open("loss")
 	elif _pending_pause:
 		menus.open("pause")
 	_pending_pause = false
 	queue_redraw()
+
+
+func _skip() -> void:
+	if field.bonus_active() and not passage.active:
+		# Freeze the current frame until the sand has covered the board.
+		field.set_process(false)
+		travel(field.skip_bonus)
 
 
 func watch_highlight() -> void:
@@ -275,6 +301,8 @@ func _back() -> void:
 		travel(_end_highlight,true)
 	elif menus.active():
 		menus.back()
+	elif field.bonus_active():
+		_skip()
 	elif playing:
 		_pause()
 	elif OS.has_feature("android"):
@@ -363,6 +391,7 @@ func _activate(action: String) -> void:
 		menus.activate(action)
 		return
 	match action:
+		"skip": _skip()
 		"stop", "stop_replay": travel(_end_highlight,true)
 		"play": travel(start.bind(profile.current))
 		"themes_list": menus.open("themes")
@@ -419,17 +448,28 @@ func _draw_game() -> void:
 	grad(Rect2(canvas.position.x,board_end-36,canvas.size.x,canvas.end.y-board_end+36),
 		Color(INK,0),Color(INK,.97))
 	var header_y := top+69
-	var sub := "REPLAY" if watching else "LEVEL  %d" % board.level
-	text_at(sub,Vector2(360,header_y-19),25,light,false,410,3)
+	var finished := board.won() and not watching and field.state==field.IDLE
+	var rewarding := field.bonus_active() or (finished and bonus_score>0)
+	var reveal := 1.0 if finished else smoothstep(0.,.33,field.bonus_age)
+	var sub := "REPLAY" if watching else "LEVEL  %d    ·    %s" % [board.level,board.difficulty.to_upper()]
+	text_at(sub,Vector2(360,header_y-19),24,light,false,430,3)
 	text_at(board.shape_name,Vector2(360,header_y+27),45,PEARL,true,475,3)
 	if watching:
 		icon_button("stop",Vector2(653,header_y),"close")
-	else:
+	elif not rewarding:
 		icon_button("pause",Vector2(67,header_y),"pause",39)
 		icon_button("guide",Vector2(653,header_y),"help",39)
-	_draw_goals()
+	if rewarding:
+		_draw_bounty(light,reveal)
+	else:
+		_draw_goals()
 	var tip_y := board_end+lower*0.247
-	if field.banner_time > 0:
+	if rewarding:
+		var info := "Powers unleashed" if field.firing_stock() else "Extra moves become blasts"
+		if field.state in [field.FINISH,field.IDLE]:
+			info = "All goals complete"
+		text_at(info,Vector2(360,tip_y),29,Color(LIGHT,reveal),false,655,4)
+	elif field.banner_time > 0:
 		var appear := smoothstep(0,.18,field.banner_total-field.banner_time)
 		var leave := smoothstep(0,.16,field.banner_time)
 		var pulse := sin(appear*PI)
@@ -447,14 +487,47 @@ func _draw_game() -> void:
 		return
 	var hud := Rect2(31,y-66,658,150)
 	glass(hud,54,Color("071629b0"),Color(light,.15))
-	icon_button("undo",Vector2(289,y),"undo",39,not history.is_empty() and field.state == field.IDLE)
-	icon_button("hint",Vector2(431,y),"hint",39,field.state == field.IDLE)
-	text_at("Undo",Vector2(289,y+62),24,MUTED)
-	text_at("Hint",Vector2(431,y+62),24,MUTED)
-	for j in 2:
-		var x := 111+498*j
-		text_at(["MOVES","SCORE"][j],Vector2(x,y-16),21,light)
-		text_at(str([board.moves,field.score_display()][j]),Vector2(x,y+24),41,PEARL,false,165)
+	if rewarding:
+		var rise := 0. if profile.reduced else 13.*(1.-reveal)
+		button("skip",Vector2(360,y+9+rise),"See results",251,false,78,28)
+	else:
+		icon_button("undo",Vector2(289,y),"undo",39,not history.is_empty() and field.state == field.IDLE)
+		icon_button("hint",Vector2(431,y),"hint",39,field.state == field.IDLE)
+		text_at("Undo",Vector2(289,y+62),23,MUTED)
+		text_at("Hint",Vector2(431,y+62),23,MUTED)
+	var p := Vector2(132,y+8)
+	field.move_origin = p-field.position
+	var left := field.moves_display()
+	if board.won() and field.state==field.IDLE:
+		left = 0
+	var tint := Color("ffac77") if left<=3 and not board.won() else light
+	var arc := TAU*left/maxi(1,board.limit)
+	draw_circle(p,60,Color(light,.13),false,4,true)
+	if left>0:
+		draw_arc(p,60,-PI*.5,-PI*.5+arc,72,tint,4,true)
+	text_at(str(left),p-Vector2(0,11),47,PEARL,false,108)
+	text_at("MOVES LEFT",p+Vector2(0,24),17,tint,false,94)
+	text_at("SCORE",Vector2(605,y-16),21,light)
+	text_at(str(field.score_display()),Vector2(605,y+24),41,PEARL,false,158)
+
+
+func _draw_bounty(light: Color, progress: float) -> void:
+	var center := Vector2(360,board_top-93)
+	var old_width: float = [0,327,523,662][field.goals.size()]
+	var fade := smoothstep(.32,1.,progress)
+	if progress<.32:
+		_draw_goals()
+		glass(Rect2(center-Vector2(old_width*.5,54),Vector2(old_width,108)),36,Color(INK,smoothstep(0.,.32,progress)))
+		return
+	var size := Vector2(lerpf(old_width,490.,fade),108.+fade*4.)
+	panel(Rect2(center-size*.5,size),lerpf(36.,46.,fade))
+	var flare := sin(PI*fade) if not profile.reduced else 0.0
+	for d in [-1,1]:
+		if fade>.02:
+			winged_sun(center+Vector2(d*(103.+52.*fade),1),12.*fade+flare*3.,Color(light,fade))
+	text_at("RA’S BOUNTY",center-Vector2(0,25),23,Color(light,fade),false,205)
+	var score := field.score_display()-(board.score-bonus_score)
+	text_at("+%d" % score,center+Vector2(0,19),42,Color(PEARL,fade),false,179)
 
 
 func _draw_goals() -> void:
@@ -495,6 +568,8 @@ func _draw_goals() -> void:
 
 
 func _tip() -> String:
+	if board.left()==1 and field.state==field.IDLE:
+		return "One move left   ·   Hint and Undo are free"
 	if board.moves == 0:
 		match board.level:
 			1: return "Swipe to line up three or more matching jewels."
@@ -506,8 +581,8 @@ func _tip() -> String:
 		return "Tap a glowing jewel to fire its power."
 	if field.hint.size()==2 and field.hint[0]==field.hint[1]:
 		return "Tap the highlighted power."
-	if board.level >= 6 and board.moves > 0 and board.moves <= board.par:
-		return "Three stars in %d moves   ·   Unlimited play" % board.par
+	if board.level >= 6 and board.moves == 0:
+		return "%d moves   ·   Three stars in %d" % [board.limit,board.par]
 	for goal in field.goals:
 		if goal.done < goal.need:
 			return TIPS[goal.kind]

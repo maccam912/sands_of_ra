@@ -87,7 +87,7 @@ func _button(key: String) -> void:
 
 func _settle() -> void:
 	var field := game.field
-	for i in 120:
+	for i in 8 + 4 * field._waves.size():
 		if field.state == field.IDLE:
 			break
 		field._process(1.0)
@@ -99,23 +99,143 @@ func _settle() -> void:
 
 func _run() -> void:
 	Engine.time_scale = 3.0
-	var path := ProjectSettings.globalize_path(folder)
-	if DirAccess.dir_exists_absolute(path):
-		push_error("Refusing to reuse a test profile directory")
-		quit(1)
-		return
-	await _launch()
-	await _exercise()
-	game.free()
-	if DirAccess.dir_exists_absolute(path):
-		for file in DirAccess.get_files_at(path):
-			_check(DirAccess.remove_absolute(path.path_join(file)) == OK, "Clean up temporary save")
-		_check(DirAccess.remove_absolute(path) == OK, "Clean up temporary profile")
+	await _scenario(_exercise)
+	folder += "-limits"
+	await _scenario(_limits)
+	# In fixed-frame mode the whole run can finish before the audio thread
+	# releases its queued players. Let the mixer catch up after teardown.
+	if "--fixed-fps" in OS.get_cmdline_args():
+		for i in 4:
+			OS.delay_msec(1 + ceili(AudioServer.get_time_to_next_mix() * 1000))
+			await process_frame
 	if failures == 0:
 		print("CHECKS PASSED — %d game integration checks" % count)
 	else:
 		print("%d game integration checks failed" % failures)
 	quit(int(failures > 0))
+
+
+func _scenario(exercise: Callable) -> void:
+	var path := ProjectSettings.globalize_path(folder)
+	if DirAccess.dir_exists_absolute(path):
+		_check(false, "Refusing to reuse a test profile directory")
+		return
+	await _launch()
+	await exercise.call()
+	game.free()
+	if DirAccess.dir_exists_absolute(path):
+		for file in DirAccess.get_files_at(path):
+			_check(DirAccess.remove_absolute(path.path_join(file)) == OK, "Clean up temporary save")
+		_check(DirAccess.remove_absolute(path) == OK, "Clean up temporary profile")
+
+
+func _limits() -> void:
+	# Start the opening puzzle with a single turn left. Use a real saveable
+	# move count so undo has to restore the same remaining budget.
+	# The sped-up loop can queue a whole finale before the first audio mix.
+	# Exercise sound in the journey and leave this disposable profile quiet.
+	game.profile.volume = 0.0
+	game.apply_settings()
+	await _button("play")
+	await _settle()
+	var initial := game.board.save_state()
+	var limit := game.board.limit
+	_check(limit > 1 and game.board.left() == limit, "A new board starts with its full move budget")
+	game.board.moves = limit - 1
+	var one_left := game.board.save_state()
+	_swipe(0, 1)
+	await _settle()
+	_check(game.board.left() == 1 and not game.board.lost(), "An invalid swap never spends the last move")
+	_swipe(40, 31)
+	await _settle()
+	_check(game.board.left() == 0 and game.board.lost() and game.menus.stack == ["loss"], "Missing a goal opens loss")
+	_check(game.profile.current == 1 and game.profile.record(1).is_empty(), "Loss does not unlock or record a clear")
+	_check(game.profile.total_stars == 0 and game.bonus_score == 0, "Loss awards no stars or bonus")
+	await _button("undo")
+	await _settle()
+	_check(not game.menus.active() and not game.board.lost() and game.board.left() == 1, "Free undo restores the turn")
+	_check(game.board.save_state() == one_left and game.profile.saved == one_left, "Undo restores the exact board and save")
+	_swipe(40, 31)
+	await _settle()
+	await _button("again")
+	await _settle()
+	_check(game.board.save_state() == initial and game.board.left() == limit, "Free retry restores the seed and budget")
+	_check(game.history.is_empty() and game.highlight.is_empty(), "Retry clears previous attempt history")
+
+	game.board.moves = limit - 1
+	_swipe(40, 31)
+	await _settle()
+	await _button("home")
+	_check(not game.playing and not game.menus.active(), "Loss can return to title")
+	await _button("play")
+	await _settle()
+	_check(game.board.save_state() == initial, "Title screen offers a playable new attempt")
+
+	game.board.moves = limit - 1
+	_swipe(40, 31)
+	await _settle()
+	await _launch()
+	_check(game.profile.current == 1 and game.profile.total_stars == 0, "Lost attempts stay unrewarded across relaunch")
+	await _button("play")
+	await _settle()
+	_check(game.board.save_state() == initial, "Returning after loss starts fresh")
+
+	# Follow an actual winning route, with exactly enough turns left for it.
+	var preview := Game.Board.new()
+	preview.start(1)
+	var route := []
+	while not preview.won() and not preview.lost() and route.size() < limit:
+		var move := preview.hint()
+		route.append(move)
+		preview.play(move[0], move[1])
+	_check(preview.won(), "Opening route fits within the move limit")
+	game.board.moves = limit - route.size()
+	for move in route:
+		_swipe(move[0], move[1])
+		if game.board.won():
+			await _finale(false)
+		await _settle()
+	_check(game.board.left() == 0 and game.board.won() and not game.board.lost(), "A last-turn win takes precedence")
+	_check(game.menus.stack == ["win"] and game.profile.current == 2, "Last-turn win unlocks the next board")
+	_check(game.profile.total_stars == 1 and game.profile.stars(1) == 1, "A last-turn win still earns its star")
+	_check(game.board.score - game.bonus_score == preview.score, "The final move scores in full")
+	var unused := preview.cells.filter(func(code): return code >= 10)
+	_check(game.bonus_powers == unused.size(), "Only leftover powers can fire when no moves remain")
+
+
+func _is_bonus(wave: Dictionary) -> bool:
+	return wave.get("bonus", false)
+
+
+func _finale(skip: bool) -> void:
+	var field := game.field
+	var remaining := game.board.left()
+	var base := 0
+	var bonus := false
+	for wave in field._waves:
+		if not _is_bonus(wave):
+			_check(not bonus, "All player cascades finish before the finale")
+			base = wave.score
+			continue
+		bonus = true
+		remaining -= wave.spent
+		_check(wave.spent == wave.sources.size(), "One bonus source per converted move")
+		_check(remaining >= 0 and wave.left == remaining, "Finale counter follows the budget")
+	_check(remaining == 0 and game.board.score - base == game.bonus_score, "All moves convert and extra points reconcile")
+	_check(game.profile.record(game.board.level).get("score") == game.board.score, "Final score commits before playback")
+	if not skip:
+		return
+	var result := game.board.save_state()
+	var points := game.bonus_score
+	_check(points > 0 and not field.bonus_active(), "The gesture plays before a skippable bonus")
+	for i in 4 * field._waves.size() + 8:
+		if field.bonus_active() or field.state == field.IDLE:
+			break
+		field._process(1.0)
+	_check(field.bonus_active() and field.shown_score == base, "Bonus starts at the player's score")
+	await _button("skip")
+	_check(not field.bonus_active() and game.menus.stack == ["win"], "Skipping goes straight to results")
+	_check(game.board.save_state() == result and game.bonus_score == points, "Skip keeps all points and final tiles")
 
 
 func _exercise() -> void:
@@ -218,7 +338,14 @@ func _journey() -> void:
 	# Complete actual objectives via touch, never by mutating progress.
 	var stars := 0
 	for level in range(1, 5):
-		if level > 1:
+		if level == 2:
+			var completed := game.profile.record(1)
+			await _launch()
+			_check(game.profile.record(1) == completed and game.profile.current == 2, "Skipped finale survives relaunch")
+			_check(game.profile.total_stars == stars, "Relaunch keeps the earned stars")
+			await _button("play")
+			await _settle()
+		elif level > 2:
 			await _button("next")
 			await _settle()
 		_check(game.board.level == level and game.profile.current == level, "Advanced one level")
@@ -234,11 +361,13 @@ func _journey() -> void:
 			var snapshot := game.board.save_state()
 			_swipe(3, 2)
 			_check(game.board.save_state() == snapshot, "Swipe into a gap is ignored")
-		for i in 60:
-			if game.board.won():
+		for i in game.board.left():
+			if game.board.won() or game.board.lost():
 				break
 			var m := game.board.hint()
 			_swipe(m[0], m[1])
+			if game.board.won():
+				await _finale(level == 1)
 			await _settle()
 		_check(game.board.won() and game.menus.stack == ["win"], "Completion opens results")
 		if not game.board.won():
@@ -252,6 +381,7 @@ func _journey() -> void:
 		_check(rating in [1, 2, 3] and game.profile.stars(level) == rating, "Victory records the board rating")
 		_check(game.profile.earned == rating and game.profile.total_stars == stars, "Each first clear adds its stars")
 		var victory := game.board.save_state()
+		var bonus := game.bonus_score
 		if level == 1:
 			_check(rating == 3, "Suggested moves earn three stars on the opening puzzle")
 			await _button("themes")
@@ -263,12 +393,14 @@ func _journey() -> void:
 			_check(game.menus.stack == ["win"] and game.board.save_state() == victory, "Theme gallery returns to results")
 		await _button("watch")
 		_check(game.watching and not game.menus.active() and game.field.board != game.board, "Replay uses its own board")
+		_check(not game.field._waves.any(_is_bonus), "Replaying a move excludes the victory bonus")
 		_check(game.field.board.score - game.highlight.state.score == game.highlight.points, "Recreated the exact combo")
 		await _settle()
 		_check(game.menus.stack == ["win"] and not game.watching, "Replay returns to victory")
 		await _button("watch")
 		await _button("stop_replay")
 		_check(game.menus.stack == ["win"] and game.board.save_state() == victory, "Can skip a replay")
+		_check(game.bonus_score == bonus and game.field.shown_score == victory.score, "Replay returns to the full bonus score")
 		_check(game.profile.current == level + 1 and game.profile.record(level) == record and game.profile.total_stars == stars, "Replays cannot duplicate rewards")
 
 	await _button("next")

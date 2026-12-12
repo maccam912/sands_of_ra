@@ -15,6 +15,14 @@ enum { NONE, ROW, COLUMN, BURST, SEEKER, SUN }
 const OPENING_MOVE := [40, 31]
 const LEGACY_OPENING_MOVE := [31, 24]
 const MAX_WAVES := 48
+const BUDGET_CACHE_SIZE := 64
+const PROBE_LIMIT := 40
+const SAFETY_BUDGET := Vector2i(PROBE_LIMIT, PROBE_LIMIT + 8)
+const CLEAR_TARGET := 30
+
+# Only small bounds are shared across attempts. Never cache the winning
+# gestures or future tiles in the player's board.
+static var _budgets := {}
 
 var level: int
 var version: int
@@ -24,6 +32,8 @@ var h: int
 var colors: int
 var moves: int
 var par: int
+var limit: int
+var difficulty: String
 var score: int
 var best_chain: int
 var cells: Array[int] = []
@@ -31,11 +41,82 @@ var sand: Array[int] = []
 var goals: Array = []
 
 var _rng := RandomNumberGenerator.new()
+var _clear_fallback := false
 
 
 func start(number: int, generation := VERSION) -> void:
+	_prepare(number, generation)
+	_set_budget()
+
+
+func _set_budget() -> void:
+	var key := "%d/%d" % [version, level]
+	if _budgets.has(key):
+		if _budgets[key].redeal:
+			_deal_again()
+		if _budgets[key].clear_fallback:
+			_use_clear_goal()
+	else:
+		if _budgets.size() >= BUDGET_CACHE_SIZE:
+			_budgets.erase(_budgets.keys()[0])
+		var plan := _budget()
+		var redeal := plan == SAFETY_BUDGET and version == VERSION
+		if redeal:
+			_deal_again()
+			plan = _budget()
+			if plan == SAFETY_BUDGET:
+				_use_clear_goal()
+				plan = _clear_budget()
+		_budgets[key] = {"plan": plan, "redeal": redeal, "clear_fallback": _clear_fallback}
+	par = _budgets[key].plan.x
+	limit = _budgets[key].plan.y
+
+
+func _deal_again() -> void:
+	# Only before a fresh board is shown. The next deal from the level's
+	# own stream keeps its shape, sand, gifts and goals, even on retries.
+	var initial := cells.duplicate()
+	_deal()
+	for i in cells.size():
+		if initial[i] >= 10:
+			cells[i] = initial[i] / 10 * 10 + cells[i] % 10
+
+
+func _use_clear_goal() -> void:
+	# A new board that defeated both searches keeps its second deal and
+	# gifts. Replace the unsolved objectives before the first presentation.
+	_clear_fallback = true
+	sand.fill(0)
+	goals = [{"kind": "clear", "color": -1, "need": CLEAR_TARGET, "done": 0}]
+
+
+func _clear_budget() -> Vector2i:
+	# Every legal move clears at least one tile and dead ends redeal, so a
+	# clear-only goal must finish within CLEAR_TARGET moves. Measure the
+	# exact visible-hint route to give it a suitably short three-star target.
+	var proof = _trial()
+	for step in CLEAR_TARGET:
+		if proof._probe_move(false):
+			break
+	assert(proof.won())
+	var target := maxi(5, proof.moves)
+	return Vector2i(target, target + 4)
+
+
+static func original_par(number: int, generation := 1) -> int:
+	# The old records lived on unlimited boards and used their original
+	# targets. Restoring a profile doesn't need to solve every past level.
+	var historical = new()
+	historical._prepare(number, generation)
+	return historical.par
+
+
+func _prepare(number: int, generation: int) -> void:
 	version = generation
+	_clear_fallback = false
 	level = maxi(1, number)
+	difficulty = Levels.difficulty_for(level)
+	limit = 0
 	moves = 0
 	score = 0
 	best_chain = 0
@@ -81,6 +162,71 @@ func start(number: int, generation := VERSION) -> void:
 			cells[at + j] += 10 * gifts[j]
 
 
+func _trial() -> Variant:
+	# A separate board with its own random stream. This also works from
+	# the middle of an old save whose next refill differs from a new deal.
+	var trial = new()
+	trial.level = level
+	trial.version = version
+	trial.w = w
+	trial.h = h
+	trial.colors = colors
+	trial.cells = cells.duplicate()
+	trial.sand = sand.duplicate()
+	trial.goals = goals.duplicate(true)
+	trial.score = score
+	trial.moves = moves
+	trial.limit = 0x7fffffffffffffff
+	trial._rng.seed = _rng.seed
+	trial._rng.state = _rng.state
+	return trial
+
+
+func _probe_move(prefer_last: bool) -> bool:
+	var m := _suggest(prefer_last)
+	if m.is_empty():
+		return false
+	play(m[0], m[1])
+	return won()
+
+
+func _budget() -> Vector2i:
+	var plan := Levels.targets(level, par)
+	if won():
+		return plan
+	# Verify an actual solution by par. If the first route falls behind,
+	# try taking the last equally good move instead. Race the two routes
+	# from then on so a slow one can't delay the start of the level.
+	var first = _trial()
+	var second
+	var third
+	for turn in range(1, PROBE_LIMIT + 1):
+		if turn == plan.x + 1:
+			second = _trial()
+			for step in plan.x:
+				if second._probe_move(true):
+					return plan
+		if turn == 33:
+			third = _trial()
+			for step in range(1, turn):
+				if third._probe_move(step % 2 == 0):
+					return Vector2i(maxi(plan.x, step), maxi(plan.y, step + 2))
+		if first._probe_move(false) or (second != null and second._probe_move(true)) or (third != null and third._probe_move(turn % 2 == 0)):
+			var target := maxi(plan.x, turn)
+			return Vector2i(target, maxi(plan.y, target + 2))
+	# Existing saves cannot be redealt. Grant some room beyond the search
+	# horizon if none of the three bounded strategies solved the position.
+	return SAFETY_BUDGET
+
+
+func left() -> int:
+	return maxi(0, limit - moves)
+
+
+func lost() -> bool:
+	return left() == 0 and not won()
+
+
 func won() -> bool:
 	for goal in goals:
 		if goal.done < goal.need:
@@ -95,14 +241,21 @@ static func star_count(turns: int, target: int) -> int:
 	return 2 if turns <= (7 * target + 4) / 5 else 1
 
 
+func two_star_limit() -> int:
+	return par + (limit - par) / 2
+
+
 func stars() -> int:
-	return star_count(moves, par) if won() else 0
+	if not won():
+		return 0
+	return 3 if moves <= par else (2 if moves <= two_star_limit() else 1)
 
 
 func save_state() -> Dictionary:
 	# Store the full 64-bit generator state as a string for JSON round trips.
 	return {
 		"version": version, "level": level, "moves": moves, "best_chain": best_chain,
+		"par": par, "limit": limit, "clear_fallback": _clear_fallback,
 		"score": score, "cells": cells.duplicate(), "sand": sand.duplicate(),
 		"goals": goals.duplicate(true), "rng": str(_rng.state)
 	}
@@ -121,7 +274,11 @@ func restore(data: Dictionary) -> bool:
 	for key in ["cells", "sand", "goals"]:
 		if not data.get(key) is Array:
 			return false
-	start(int(data.level), int(data.version))
+	_prepare(int(data.level), int(data.version))
+	if data.get("clear_fallback", false):
+		if version != VERSION or not data.has("limit"):
+			return false
+		_use_clear_goal()
 	if data.cells.size() != cells.size() or data.sand.size() != sand.size() or data.goals.size() != goals.size():
 		return false
 	var remaining := 0
@@ -154,7 +311,21 @@ func restore(data: Dictionary) -> bool:
 	moves = int(data.moves)
 	best_chain = int(data.best_chain)
 	_rng.state = data.rng.to_int()
-	return _groups().is_empty() and _has_move()
+	if not _groups().is_empty() or not _has_move():
+		return false
+	if data.has("limit"):
+		for key in ["limit", "par"]:
+			if not (data.get(key) is int or data.get(key) is float) or data[key] < 1:
+				return false
+		limit = int(data.limit)
+		par = int(data.par)
+		return limit >= moves and limit - par >= 2
+	# Unlimited-mode saves have no budget. Verify from the saved position
+	# and grant a full allowance of new attempts, even well past old par.
+	var plan := _budget()
+	par = plan.x
+	limit = moves + plan.y
+	return true
 
 
 func _deal() -> void:
@@ -287,6 +458,12 @@ func _join(groups: Array, members: Array, shape: int) -> void:
 
 
 func hint() -> Array:
+	if won() or lost():
+		return []
+	return _suggest(false)
+
+
+func _suggest(prefer_last: bool) -> Array:
 	if level == 1 and moves == 0:
 		var opening := LEGACY_OPENING_MOVE if version == 1 else OPENING_MOVE
 		if _valid(opening[0], opening[1]):
@@ -300,7 +477,7 @@ func hint() -> Array:
 			if not _valid(a, b):
 				continue
 			var value := _move_value(a, b)
-			if value > best_value:
+			if value > best_value or (prefer_last and value == best_value):
 				best = [a, b]
 				best_value = value
 	return best
@@ -337,7 +514,7 @@ func _move_value(a: int, b: int) -> int:
 
 
 func play(a: int, b: int) -> Array:
-	if won() or not _valid(a, b):
+	if won() or lost() or not _valid(a, b):
 		return []
 	_swap(a, b)
 	moves += 1

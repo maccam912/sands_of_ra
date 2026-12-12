@@ -4,6 +4,7 @@ const Audio = preload("res://scripts/audio.gd")
 const CUES := [
 	"tap", "select", "swap", "invalid", "land", "start", "hint", "reshuffle", "goal", "win",
 	"travel", "open", "close", "equip", "forge", "star1", "star2", "star3",
+	"rest", "bonus", "charge",
 ]
 var audio := Audio.new()
 
