@@ -174,6 +174,40 @@ func _sand_pulse() -> void:
 	await _settle()
 	_check(field.sand[13] == 0 and field.sand[21] == 0, "Reduced motion clears the same adjacent sand")
 	_check(field.grains._active == 0 and field.grains._mass == 0, "Reduced motion skips the sandfall")
+	await _sun_falcon()
+
+
+func _sun_falcon() -> void:
+	game.profile.reduced = false
+	game.profile.current = 67
+	game.apply_settings()
+	game.start(67, true)
+	await _settle()
+	var field := game.field
+	var grains := field.grains
+	grains._rng.seed = 128
+	_swipe(51, 52)
+	var saved := game.board.save_state()
+	for frame in 96:
+		field._process(1. / 60.)
+		grains._process(1. / 60.)
+	_check(field.state == field.IDLE and grains._stream != null, "A trickle continues after the board unlocks")
+	_check(game.board.save_state() == saved, "The trickle leaves goals, moves and refills alone")
+	# Play through the trickle. A jewel drops four rows onto the loaded shelf.
+	_swipe(32, 33)
+	_check(field.state == field.SWAP, "Falling sand never blocks the next swipe")
+	var kicked := false
+	for frame in 60:
+		var mass := grains._mass
+		field._process(1. / 60.)
+		if field.state == field.FALL and field._landed and grains._mass < mass:
+			kicked = true
+		grains._process(1. / 60.)
+	_check(kicked, "The landing displaces sand on contact")
+	await _settle()
+	await _button("undo")
+	_check(game.board.save_state() == saved and not grains._stream and grains._puffs.is_empty(),
+		"Undo restores the puzzle and clears residual dust")
 
 
 func _limits() -> void:

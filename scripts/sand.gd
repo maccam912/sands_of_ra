@@ -15,6 +15,10 @@ const OPEN_TICKS := 39
 const LEFT := 1
 const RIGHT := 2
 const TOP := 4
+const PUFF_TICKS := 52
+const POUR_RADIUS := 4
+const POUR_INTERVAL := 3
+const POUR_LIMIT := 26
 
 class Grain:
 	var p: Vector2
@@ -24,9 +28,33 @@ class Grain:
 	var width: float
 	var tint: Color
 	var release_tick: int
+	var bright: bool
+
+
+class Puff:
+	var p: Vector2
+	var start: int
+	var strength: float
+
+
+## One narrow stream over a lip. Grains crossing empty space follow a
+## parabola until the next rim, where they rejoin the board simulation.
+class Trickle:
+	var bin: int
+	var lip: Vector2
+	var gap: int
+	var caught: bool
+	var flight: int
+	var age := -1
+	var released := 0
+
+	func position(n: int, t: float) -> Vector2:
+		var drift := .043 * sin(n * .37) + (.036 + .065 * t) * sin(n * 2.4)
+		return lip + Vector2(drift, gap * t * t)
 
 
 var color := Color("ffd98e")
+var glow: Texture2D
 var reduced := false:
 	set(value):
 		if reduced != value:
@@ -53,6 +81,11 @@ var _carry := 0.0
 var _tick := 0
 var _wind := 0.0
 var _erode_at := 0
+var _fresh := PackedInt32Array()
+var _pour_at := 0
+var _stream: Trickle
+var _puffs: Array[Puff] = []
+var _next_puff := 0
 
 
 func _init() -> void:
@@ -89,6 +122,7 @@ func setup(w: int, h: int, unit: float, cells: Array) -> void:
 			_slot[i] = _ledges.size()
 			_ledges.append(i)
 	_bins.resize(_ledges.size() * BINS)
+	_fresh.resize(_ledges.size())
 	_dunes = Image.create_empty(_bins.size(), LAYERS, false, Image.FORMAT_RGBA8)
 	_texture = ImageTexture.create_from_image(_dunes)
 	_clear()
@@ -99,6 +133,11 @@ func _clear() -> void:
 	_wind = 0.0
 	_tick = 0
 	_erode_at = 0
+	_fresh.fill(0)
+	_pour_at = 0
+	_stream = null
+	_puffs.clear()
+	_next_puff = 0
 	_active = 0
 	_replace = 0
 	_mass = 0
@@ -113,11 +152,18 @@ func _clear() -> void:
 	queue_redraw()
 
 
+func _wake() -> void:
+	set_process(true)
+	_erode_at = _tick + 3 * HZ
+	if not _pour_at:
+		_fresh.fill(0)
+	_pour_at = _tick + HZ
+
+
 func burst(hits: Array, depth: int, combined: bool) -> void:
 	if reduced or hits.is_empty() or _w == 0:
 		return
-	set_process(true)
-	_erode_at = _tick + 3 * HZ
+	_wake()
 	var gust := combined or depth >= 4 and depth % 3 == 1
 	# Leave room for solid layers. Later cascades mustn't erase a sandfall.
 	var count := mini(194, hits.size() * (17 + mini(depth, 5)))
@@ -137,11 +183,42 @@ func burst(hits: Array, depth: int, combined: bool) -> void:
 		_wind = -1.0 if _rng.randi() & 1 else 1.0
 		for j in mini(65, maxi(0, DUST_LIMIT - _active)):
 			var x := _rng.randi_range(0, _bins.size() - 1)
-			var cell := _ledges[x / BINS]
-			var p := Vector2(cell % _w + (x % BINS + .5) * GRAIN, cell / _w + 1 - (_bins[x] + .5) * GRAIN)
+			var p := _surface(x)
 			if _bins[x] > 0:
 				_erode(x)
 			_launch(p, Vector2(_wind * _rng.randf_range(3.0, 9.5), -_rng.randf_range(0.8, 6.0)))
+
+
+func _surface(x: int) -> Vector2:
+	var cell := _ledges[x / BINS]
+	return Vector2(cell % _w + (x % BINS + .5) * GRAIN, cell / _w + 1 - (_bins[x] + .5) * GRAIN)
+
+
+func land(drops: Dictionary) -> void:
+	if reduced or _mass == 0:
+		return
+	# The jewel squeezes the top of its pile out to either side. Even a
+	# board-wide refill only borrows a few dozen grains from the dunes.
+	var budget := mini(36, LIMIT - _active)
+	for cell in drops:
+		var slot := _slot[cell]
+		if slot < 0:
+			continue
+		var force := minf(1., .5 + .125 * drops[cell])
+		for j in range(0, BINS, 2):
+			if budget <= 0:
+				return
+			var x := slot * BINS + j + _rng.randi_range(0, 1)
+			if _bins[x] == 0:
+				continue
+			_erode(x)
+			var p := _surface(x)
+			if _tick >= _next_puff:
+				_puff(p, force)
+			var side := -1 if x % BINS < BINS / 2 else 1
+			var kick := Vector2(side * _rng.randf_range(1.6, 3.4), -_rng.randf_range(2.4, 4.3))
+			_launch(p, kick * force, 0, GRAIN)
+			budget -= 1
 
 
 func blow_away(before: Array, after: Array, sources: Dictionary) -> void:
@@ -153,8 +230,7 @@ func blow_away(before: Array, after: Array, sources: Dictionary) -> void:
 			targets.append(i)
 	if targets.is_empty():
 		return
-	set_process(true)
-	_erode_at = _tick + 3 * HZ
+	_wake()
 	# Replace each tile with a sheet of grains. Sample more coarsely
 	# during huge blasts so every tile gets its share of the pool.
 	var side := mini(14, floori(sqrt(float(LAYER_LIMIT) / targets.size())))
@@ -191,6 +267,7 @@ func _launch(p: Vector2, v: Vector2, delay := 0, size := 0.) -> void:
 	grain.axis = Vector2.from_angle(_rng.randf() * TAU) * (size * .48 if size > 0. else .015)
 	grain.spin = _rng.randf_range(-18.0, 18.0)
 	var shade := _rng.randf()
+	grain.bright = shade > (.955 if size > 0. else .83)
 	if size > 0.:
 		grain.width = _unit * size * _rng.randf_range(.75, 1.2)
 		grain.tint = Color("c5752b").lerp(Color("ffcf60"), shade)
@@ -209,12 +286,12 @@ func _process(delta: float) -> void:
 	_carry = minf(6.0, _carry + delta * HZ)
 	var steps := int(_carry)
 	_carry -= steps
-	var moving := _active > 0
+	var moving := _active > 0 or _stream != null or not _puffs.is_empty()
 	for n in steps:
 		_step()
 	if _dirty or moving and steps > 0:
 		queue_redraw()
-	if _active == 0 and _mass == 0:
+	if _active == 0 and _mass == 0 and not _stream and _puffs.is_empty():
 		set_process(false)
 
 
@@ -257,6 +334,8 @@ func _step() -> void:
 						_grains[_active] = g
 					continue
 				p.y = floor_y
+				if v.y > 5. and _tick >= _next_puff:
+					_puff(p, minf(1., v.y / 9.))
 				if v.y > 0.:
 					v = Vector2(v.x * .62, -v.y * .24)
 
@@ -278,6 +357,14 @@ func _step() -> void:
 		g.p = p
 		g.v = v
 		g.axis = g.axis.rotated(g.spin * STEP)
+	if _tick == _pour_at:
+		_pour_at = 0
+		if not _stream:
+			_start_trickle()
+	if _stream:
+		_step_trickle()
+	while not _puffs.is_empty() and _tick - _puffs[0].start >= PUFF_TICKS:
+		_puffs.pop_front()
 	if _mass > 0 and _tick > _erode_at:
 		var bin := _rng.randi_range(0, _bins.size() - 1)
 		if _bins[bin] > 0:
@@ -315,6 +402,8 @@ func _deposit(x: int, g: Grain) -> bool:
 	_dunes.set_pixel(x, y, g.tint.lightened(0.12))
 	_bins[x] += 1
 	_mass += 1
+	if _pour_at:
+		_fresh[x / BINS] += 1
 	_dirty = true
 	return true
 
@@ -324,6 +413,125 @@ func _erode(x: int) -> void:
 	_bins[x] -= 1
 	_mass -= 1
 	_dirty = true
+
+
+func _start_trickle() -> void:
+	# Wait for the cascade to settle, then choose just one freshly filled
+	# shelf. Favor holes where the stream can feed another part of the board.
+	var best := 0
+	for slot in _ledges.size():
+		var cell := _ledges[slot]
+		if _fresh[slot] < 8 or cell / _w == _h - 1:
+			continue
+		var below := cell + _w
+		while below < _open.size() and _open[below] < 0:
+			below += _w
+		var caught := below < _open.size()
+		# Look on the two shoulders of the mound, clear of the jewel.
+		for offset in [POUR_RADIUS, BINS - 1 - POUR_RADIUS]:
+			var x: int = slot * BINS + offset
+			var available := 0
+			for k in range(x - POUR_RADIUS, x + POUR_RADIUS + 1):
+				available += _bins[k]
+			var score := available + mini(available, _fresh[slot]) + (40 if caught else 0)
+			if available < (8 if caught else 14) or score <= best:
+				continue
+			best = score
+			_stream = Trickle.new()
+			_stream.bin = x
+			_stream.lip = Vector2(_surface(x).x, cell / _w + 1)
+			_stream.caught = caught
+			_stream.gap = (below - cell) / _w - 1
+			if not caught:
+				_stream.gap = mini(2, _stream.gap)
+			# Match the free-fall acceleration of 18 tiles/s² on the board.
+			_stream.flight = roundi(HZ * sqrt(_stream.gap / 9.))
+
+
+func _step_trickle() -> void:
+	var s := _stream
+	s.age += 1
+	if s.age == s.released * POUR_INTERVAL and s.released < POUR_LIMIT:
+		var x := s.bin
+		for k in range(s.bin - POUR_RADIUS, s.bin + POUR_RADIUS + 1):
+			if _bins[k] > _bins[x]:
+				x = k
+		if _bins[x] > 0:
+			_erode(x)
+			s.released += 1
+	var arrival := s.age - s.flight
+	if arrival >= 0 and arrival % POUR_INTERVAL == 0:
+		var n := arrival / POUR_INTERVAL
+		if s.caught and _active < LIMIT:
+			var p := s.position(n, 1.)
+			if n == 0:
+				_puff(p, 1.)
+			_launch(p, Vector2(_rng.randf_range(-1.6, 1.6), 3.2), 0, GRAIN)
+		if n + 1 >= s.released:
+			_stream = null
+
+
+func _puff(p: Vector2, strength: float) -> void:
+	var puff := Puff.new()
+	puff.p = p
+	puff.start = _tick
+	puff.strength = strength
+	_puffs.append(puff)
+	_next_puff = _tick + 36
+
+
+func _draw_puff(puff: Puff) -> void:
+	var t := float(_tick - puff.start) / PUFF_TICKS
+	var fade := (1. - t) * (1. - t)
+	var r := _unit * puff.strength
+	var p := puff.p * _unit
+	# Two soft curls and a short fan of grit thrown off the point of contact.
+	if glow:
+		var extent := Vector2(.32 + .36 * t, .17 + .42 * t) * r
+		for side in [-1, 1]:
+			var center := p + Vector2(side * (.06 + .4 * t), -.06 - .28 * t) * r
+			draw_texture_rect(glow, Rect2(center - extent, 2. * extent), false,
+				Color(color, .52 * fade * smoothstep(0., .15, t)))
+	for j in 8:
+		var v := Vector2((j - 3.5) * .34, -1.18 - .53 * sin(j * 2.4 + puff.start))
+		var at := p + (v * t + Vector2.DOWN * 1.5 * t * t) * r
+		if at.y > p.y:
+			continue
+		draw_circle(at, _unit * (.022 + .009 * (j % 2)), Color(color.lightened(.36), fade), true, -1, true)
+
+
+func _draw_trickle() -> void:
+	var s := _stream
+	for n in s.released:
+		var t := float(s.age - n * POUR_INTERVAL) / s.flight
+		if t >= 1.:
+			continue
+		var p := s.position(n, t) * _unit
+		var light := color.lightened(.55) if n % 3 == 0 else Color("ffc462")
+		var opacity := 1. if s.caught else 1. - smoothstep(.42, 1., t)
+		var tail := s.position(n, maxf(0., t - 2.5 / s.flight)) * _unit
+		draw_line(tail, p, Color(light, .44 * opacity), _unit * .029, true)
+		draw_circle(p, _unit * .024, Color(light, opacity), true, -1, true)
+		var dust := Vector2(sin(n * 7.5) * (.035 + .14 * t), -.065 * t)
+		draw_circle(p + dust * _unit, _unit * .017, Color(color, .83 * opacity), true, -1, true)
+
+
+func _draw_glint(g: Grain) -> void:
+	# A few tumbling faces catch the light as they pick up speed.
+	var p := g.p * _unit
+	var strength := smoothstep(1.8, 5.6, g.v.y) * (.7 + .3 * sin(_tick * .09 + g.spin))
+	var tail := g.v * _unit * .037
+	draw_line(p, p - tail, Color(color, .46 * strength), _unit * .039, true)
+	draw_line(p, p - tail * .46, Color(g.tint, .79 * strength), _unit * .049, true)
+	if glow and strength > .35:
+		var r := _unit * .23
+		var shine := (strength - .35) / .65
+		draw_texture_rect(glow, Rect2(p - Vector2.ONE * r, Vector2.ONE * r * 2.), false,
+			Color(color, .54 * shine))
+		var beam := Vector2.RIGHT * _unit * .094 * shine
+		draw_line(p - beam, p + beam, Color(Color.WHITE, shine), _unit * .022, true)
+		beam = beam.orthogonal() * 1.25
+		draw_line(p - beam, p + beam, Color(Color.WHITE, shine), _unit * .022, true)
 
 
 func _draw() -> void:
@@ -339,7 +547,13 @@ func _draw() -> void:
 			var p := Vector2(cell % _w, cell / _w + 1 - height) * _unit
 			draw_texture_rect_region(_texture, Rect2(p, Vector2(1., height) * _unit),
 				Rect2(slot * BINS, 0, BINS, LAYERS))
+	if _stream:
+		_draw_trickle()
+	for puff in _puffs:
+		_draw_puff(puff)
 	for i in _active:
 		var g := _grains[i]
 		var axis := g.axis + g.v * 0.0017
+		if g.bright and g.v.y > 1.8 and _tick > g.release_tick:
+			_draw_glint(g)
 		draw_line((g.p - axis) * _unit, (g.p + axis) * _unit, g.tint, g.width)

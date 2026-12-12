@@ -80,6 +80,7 @@ func _ready() -> void:
 	_glow.gradient = Gradient.new()
 	_glow.gradient.offsets = PackedFloat32Array([0,0.33,1])
 	_glow.gradient.colors = PackedColorArray([Color.WHITE,Color(1,1,1,0.52),Color(1,1,1,0)])
+	grains.glow = _glow
 
 
 func attach(b: Board, enter := true) -> void:
@@ -426,6 +427,7 @@ func _process(delta: float) -> void:
 		_forge_sound = true
 	if state == FALL and not _landed and _elapsed+delta >= _length*.66:
 		_landed = true
+		grains.land(_drops)
 		audio.play("land")
 	if banner_time > 0:
 		banner_time = maxf(0,banner_time-delta)

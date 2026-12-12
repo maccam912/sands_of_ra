@@ -37,13 +37,83 @@ func _sandfall(s: Sand) -> void:
 		if not _inside(s, cells):
 			_check(false, "Sand escaped the playable outline at tick %d" % tick)
 			break
-		if s._active == 0:
+		if s._active == 0 and not s._pour_at and not s._stream:
 			break
 		s._step()
 	_check(s._active == 0, "All loose sand settles on a shaped board")
 	for i in [5,8,13]:
 		var start := s._slot[i] * Sand.BINS
 		_check(start >= 0 and s._bins.slice(start,start+Sand.BINS).count(0) < Sand.BINS, "Sand gathers on ledge %d" % i)
+
+
+func _fill_shelf(s: Sand, cells: Array) -> void:
+	s.setup(1, cells.size(), 80., cells)
+	s._wake()
+	for layer in 2:
+		for x in Sand.BINS:
+			s._launch(Vector2((x + .5) * Sand.GRAIN, .99 - layer * Sand.GRAIN), Vector2.DOWN)
+		s._step()
+	_check(s._active == 0 and s._mass == 2 * Sand.BINS, "The test shelf has two complete layers")
+
+
+func _trickles(s: Sand) -> void:
+	# The stream crosses two missing cells. No ordinary grain should ever
+	# be simulated there, even when a frame spans several release times.
+	var cells := [0, -2, -2, 0]
+	_fill_shelf(s, cells)
+	var total := s._mass
+	while s._tick < Sand.HZ:
+		s._process(1. / 30.)
+	var stream := s._stream
+	_check(stream != null and stream.caught and stream.gap == 2, "The first solid rim catches the trickle")
+	if stream == null:
+		return
+	for frame in 50:
+		s._process(1. / 30.)
+		_check(_inside(s, cells), "Re-entry stays inside the playable outline")
+	_check(stream.released > 0 and stream.released <= Sand.POUR_LIMIT and not s._stream, "Only a short trickle pours")
+	_check(s._active == 0 and s._mass == total, "A caught stream conserves the sand on the board")
+	var below := 0
+	for i in range(Sand.BINS, s._bins.size()):
+		below += s._bins[i]
+	_check(below == stream.released, "The stream actually feeds the lower shelf")
+
+	_fill_shelf(s, [0, -2, -2, -2])
+	for tick in Sand.HZ:
+		s._step()
+	stream = s._stream
+	_check(stream != null and not stream.caught, "An outer shelf has no receiving cell")
+	for tick in Sand.HZ:
+		s._step()
+	_check(stream != null and not s._stream and s._active == 0 and s._mass == total - stream.released,
+		"An outside trickle fades without feeding a phantom ledge")
+
+	_fill_shelf(s, cells)
+	for tick in Sand.HZ + 60:
+		s._step()
+	_check(s._stream != null and not s._puffs.is_empty(), "Sand throws up dust as it hits the lower rim")
+	s.reduced = true
+	s.land({0: 3})
+	_check(not s._stream and s._puffs.is_empty() and s._mass == 0 and not s.is_processing(),
+		"Reduce motion clears the stream and its dust immediately")
+	s.reduced = false
+
+
+func _landings(s: Sand) -> void:
+	_fill_shelf(s, [0, -2, 0, 0])
+	var total := s._mass
+	s.land({2: 1, 3: 2})
+	_check(s._active == 0, "No spray without a pile under the landing jewel")
+	s.land({0: 4})
+	_check(s._active > 0 and s._mass + s._active == total, "A landing displaces existing surface sand")
+	for i in s._active:
+		var grain := s._grains[i]
+		_check(grain.v.y < 0. and (grain.p.x - .5) * grain.v.x > 0., "The spray fans up and out")
+	while s._active < Sand.LIMIT:
+		s._launch(Vector2(.5, .2), Vector2.DOWN)
+	var remaining := s._mass
+	s.land({0: 4})
+	_check(s._mass == remaining and s._replace == 0, "A landing never overwrites an active grain")
 
 
 func _run() -> void:
@@ -72,6 +142,8 @@ func _run() -> void:
 	var shelf := s._slot[2]*Sand.BINS
 	_check(s._mass == 3 and s._bins.slice(shelf,shelf+Sand.BINS).count(1) == 2, "The spilled grain settles below")
 	_sandfall(s)
+	_trickles(s)
+	_landings(s)
 
 	s.setup(3, 3, 80.0, cells)
 	s.burst([4], 1, false)
@@ -120,5 +192,5 @@ func _run() -> void:
 	_check(s._active == 0 and s._mass == 0 and not s.is_processing(), "Reduced motion disables sand")
 	s.free()
 	if failed == 0:
-		print("CHECKS PASSED — sand contacts, ledges, spills, timing, storms, erosion and reduced motion")
+		print("CHECKS PASSED — sand contacts, ledges, spills, trickles, landings, timing, storms, erosion and reduced motion")
 	quit(int(failed != 0))

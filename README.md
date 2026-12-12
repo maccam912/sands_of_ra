@@ -25,7 +25,7 @@ Swipe or tap two neighboring jewels to match three in a line or form a square. F
 
 Blasts trigger other powers. Swipe two powers together for a combo. A falcon can carry a nova across the board. Two prisms clear everything. See **Guide** for all pairings.
 
-Clear a jewel on or beside golden sand to remove a layer. The loose grains bounce between jewels and pile up along the board’s edges. Those piles are decorative. **Reduce motion** quiets the scenery, hides flying grains and shortens animations. Settings also control vibration, hints and sound.
+Clear a jewel on or beside golden sand to remove a layer. Loose grains bounce between jewels and pile up on ledges. Watch for little streams pouring through gaps and puffs of dust when jewels land. The loose sand is decorative. **Reduce motion** quiets the scenery, hides flying grains and shortens animations. Settings also control vibration, hints and sound.
 
 ## Moves and Ra’s bounty
 
