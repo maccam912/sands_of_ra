@@ -102,6 +102,8 @@ func _run() -> void:
 	await _scenario(_exercise)
 	folder += "-limits"
 	await _scenario(_limits)
+	folder += "-sand"
+	await _scenario(_sand_pulse)
 	# In fixed-frame mode the whole run can finish before the audio thread
 	# releases its queued players. Let the mixer catch up after teardown.
 	if "--fixed-fps" in OS.get_cmdline_args():
@@ -127,6 +129,42 @@ func _scenario(exercise: Callable) -> void:
 		for file in DirAccess.get_files_at(path):
 			_check(DirAccess.remove_absolute(path.path_join(file)) == OK, "Clean up temporary save")
 		_check(DirAccess.remove_absolute(path) == OK, "Clean up temporary profile")
+
+
+func _sand_pulse() -> void:
+	game.profile.current = 3
+	game.profile.volume = 0
+	game.apply_settings()
+	game.start(3, true)
+	await _settle()
+	var field := game.field
+	# The match at 22–24 touches sand above and left of 22. The jewel
+	# above will fall into the gap, while the one on the left stays put.
+	var side_gem: int = field.tiles[21]
+	_swipe(14, 23)
+	field._process(1.0)
+	_check(field.state == field.FLASH and field._sand_sources == {13: 22, 21: 22}, "Both sand pulses originate at the touching jewel")
+	field._process(0.1)
+	_check(field.sand[13] == 1 and field.sand[21] == 1, "Sand remains visible while the pulse travels")
+	await _settle()
+	_check(field.sand[13] == 0 and field.sand[21] == 0 and field.tiles[21] == side_gem, "Adjacent sand clears without popping its jewel")
+	await _button("undo")
+	_check(field._sand_sources.is_empty() and field.sand[21] == 1, "Undo restores sand without a stale pulse")
+
+	_swipe(41, 50)
+	field._process(1.0)
+	_check(field.state == field.FLASH and 42 in field._wave.hits and field._sand_sources.is_empty(), "No pulse for direct hits")
+	await _settle()
+	_check(field.sand[42] == 0, "Direct hits still clear sand")
+	await _button("undo")
+
+	game.profile.reduced = true
+	game.apply_settings()
+	_swipe(14, 23)
+	field._process(1.0)
+	_check(field.state == field.FLASH and field._sand_sources.is_empty(), "Reduced motion skips traveling pulses")
+	await _settle()
+	_check(field.sand[13] == 0 and field.sand[21] == 0, "Reduced motion clears the same adjacent sand")
 
 
 func _limits() -> void:

@@ -8,6 +8,9 @@ signal impact(strength: float)
 signal settled
 
 const Board := preload("res://scripts/board.gd")
+const SAND_TRAVEL := .15
+const SAND_CRACK := [Vector2(-.48,.14),Vector2(-.32,.41),Vector2(-.16,.32),
+	Vector2(-.11,.43),Vector2(.23,.30),Vector2(.38,.46)]
 enum { IDLE, DEAL, SWAP, REJECT, FLASH, FALL, MIX, FINISH, CHARGE }
 
 var board: Board
@@ -51,6 +54,8 @@ var _depth := 0
 var _wave := {}
 var _drops := {}
 var _hit := {}
+var _sand_sources := {}
+var _sand_waves := 0
 var _old_score := 0
 var _reversed := []
 var _rewind := 0.0
@@ -93,6 +98,7 @@ func attach(b: Board, enter := true) -> void:
 	_depth = 0
 	_wave = {}
 	_waves = []
+	_sand_sources.clear()
 	_flights.clear()
 	banner_time = 0
 	cancel_touch()
@@ -307,6 +313,7 @@ func _flash() -> void:
 	_hit.clear()
 	for i in _wave.hits:
 		_hit[i] = true
+	_trace_sand()
 	_afterglow = minf(1,0.12*_depth+.025*_hit.size())
 	impact.emit(_afterglow)
 	grains.burst(_wave.hits,_depth,not combo.is_empty() or _bonus)
@@ -314,6 +321,24 @@ func _flash() -> void:
 	_phase(FLASH,duration)
 	if _bonus:
 		hud_changed.emit()
+
+
+func _trace_sand() -> void:
+	_sand_sources.clear()
+	if reduced or sand == _wave.sand:
+		return
+	# Follow the actual layer changes. Even a tile between two matches
+	# loses just one layer, so give it a single incoming pulse.
+	for i in sand.size():
+		if sand[i] <= _wave.sand[i] or _hit.has(i):
+			continue
+		for direction in [Vector2.UP,Vector2.DOWN,Vector2.LEFT,Vector2.RIGHT]:
+			var source := at(center(i)+direction*unit)
+			if _hit.has(source):
+				_sand_sources[i] = source
+				break
+	if not _sand_sources.is_empty() and not _replay:
+		_sand_waves += 1
 
 
 func _fall() -> void:
@@ -444,6 +469,13 @@ func _draw() -> void:
 	var special := state == SWAP or state == REJECT
 	var focus := _touch if _touch != -1 else selected
 	var size := unit*0.845
+	# Keep the fractures and dust underneath surviving jewels.
+	var sand_time := 0.0
+	if not _sand_sources.is_empty() and state in [FLASH,FALL,MIX]:
+		# The floor changes at the start of gravity. Work back from that
+		# instant so long power combos and short matches have the same cue.
+		sand_time = (_elapsed - _length if state == FLASH else _elapsed) / (1.3 if _replay else 1.0)
+		_sand_impact(sand_time)
 	for i in tiles.size():
 		var code: int = tiles[i]
 		if code < 0 or (special and (i == _a or i == _b)):
@@ -586,6 +618,8 @@ func _draw() -> void:
 		_send_suns(t)
 	elif state == FLASH and not reduced:
 		_effects(t)
+		if not _sand_sources.is_empty():
+			_sand_pulse(1.0 + sand_time/SAND_TRAVEL)
 	elif state == FALL and not reduced:
 		_flecks(t*0.53+0.47)
 		_collect(t)
@@ -603,6 +637,57 @@ func _draw() -> void:
 			var shine := fade*(.62+.38*sin(clock*2.4+i*PI))
 			_aura(point,unit*.55,Color(Styles.LIGHT[look],.32*shine))
 			sparkle(point,unit*(.09+.07*shine),Color(LIGHT,.8*shine))
+
+
+func _sand_pulse(t: float) -> void:
+	if t <= 0.0:
+		return
+	# Ease off after the first few examples in this session.
+	var strength := lerpf(1.0,.68,smoothstep(1.,4.,_sand_waves))
+	var reach := unit*(.12+.73*t)
+	var width := .83-.30*t
+	var light := strength*smoothstep(0.,.22,t)*(1.-smoothstep(.69,1.,t))
+	for i in _sand_sources:
+		var start := center(_sand_sources[i])
+		var axis := start.direction_to(center(i))
+		var angle := axis.angle()
+		_aura(start+axis*reach,unit*.51,Color(GOLD,.85*light))
+		draw_arc(start,reach,angle-width,angle+width,18,Color("ffac29",.67*light),unit*.14,true)
+		draw_arc(start,reach,angle-width,angle+width,18,Color(PEARL,light),unit*.055,true)
+		draw_arc(start,reach*.74,angle-width*.8,angle+width*.8,16,Color(LIGHT,.72*light),unit*.029,true)
+
+
+func _sand_impact(seconds: float) -> void:
+	if seconds < -.07 or seconds >= .24:
+		return
+	var progress := smoothstep(-.07,0.,seconds)
+	var dust := maxf(0.,seconds/.24)
+	var fade := 1.-dust
+	for i in _sand_sources:
+		var p := center(i)
+		var axis := center(_sand_sources[i]).direction_to(p)
+		for side: float in [-1.,1.]:
+			var across := axis.orthogonal()*side
+			var cloud := p+unit*(across*.35+axis*(dust-.27))
+			_aura(cloud,unit*(.47+.28*dust),Color(GOLD,progress*fade))
+			if seconds < 0.:
+				var crack := PackedVector2Array()
+				for point in SAND_CRACK:
+					var x := lerpf(-.48,point.x,progress)
+					crack.append(p+unit*(axis*x+across*point.y))
+				draw_polyline(crack,Color("753615",progress),unit*.066,true)
+				draw_polyline(crack,Color(LIGHT,progress),unit*.023,true)
+			else:
+				# Stable variation per chip keeps the scatter attached to the tile.
+				for k in 8:
+					var seed: float = i*1.7+k*4.1+side
+					var offset := axis*(k*.12-.42)+across*(.37+.10*sin(seed))
+					var speed := offset*(.56+.36*cos(seed))+axis*.30
+					var grain := p+unit*(offset+speed*dust+Vector2.DOWN*dust*(dust-.84))
+					var radius := unit*(.054+.025*cos(3.*seed))*fade
+					var edge := Vector2.from_angle(seed+dust*5.)*radius
+					var tint := LIGHT if k%2 else GOLD
+					draw_line(grain-edge,grain+edge,Color(tint,fade),radius*1.3,true)
 
 
 func _flight_time(index: int, t: float) -> float:
