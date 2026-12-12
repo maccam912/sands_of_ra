@@ -20,13 +20,14 @@ func run() -> void:
 	game.profile = Main.Profile.new("res://build/preview-%d" % Time.get_ticks_usec())
 	root.add_child(game)
 	game.audio.volume = 0
+	await create_timer(0.60).timeout
 	await capture("title")
-	for page in ["guide","basics","pairs","settings","map"]:
+	for page in ["guide","basics","pairs","settings","map","themes"]:
 		game.menus.open(page)
-		await create_timer(0.22).timeout
+		await create_timer(0.61).timeout
 		await capture(page)
 		game.menus.hide_all()
-	for n in [1,3,5,10,15,27,103]:
+	for n in [1,2,3,4,5,6,7,10,15,27,103]:
 		game.profile.current = n
 		game.start(n,true)
 		await create_timer(0.58).timeout
@@ -42,13 +43,19 @@ func run() -> void:
 			await capture("result-%d" % n)
 			if n == 1:
 				game.menus.open("pause")
-				await create_timer(0.22).timeout
+				await create_timer(0.61).timeout
 				await capture("pause")
 				game.menus.hide_all()
 				while not game.board.won():
 					m = game.board.hint()
 					game._move(m[0],m[1])
 					await game.field.settled
-				await create_timer(0.35).timeout
+				await create_timer(1.55).timeout
 				await capture("win")
+				game.menus.open("themes")
+				await create_timer(0.65).timeout
+				await capture("moon")
+				game.menus.open("map")
+				await create_timer(0.95).timeout
+				await capture("journey")
 	quit()

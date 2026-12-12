@@ -4,6 +4,7 @@ extends "res://scripts/art.gd"
 
 signal request(a: int, b: int)
 signal hud_changed
+signal impact(strength: float)
 signal settled
 
 const Board := preload("res://scripts/board.gd")
@@ -26,7 +27,14 @@ var banner := ""
 var banner_time := 0.0
 var banner_total := 0.0
 var banner_color := GOLD
-var _floor := Node2D.new()
+var _floor := preload("res://scripts/floor.gd").new()
+var grains := preload("res://scripts/sand.gd").new()
+var _shine := ShaderMaterial.new()
+var _forge_sound := false
+var _landed := false
+var _pull := Vector2.ZERO
+var _hold := 0.0
+var _afterglow := 0.0
 var _touch := -1
 var _anchor := Vector2.ZERO
 var _elapsed := 0.0
@@ -39,6 +47,8 @@ var _wave := {}
 var _drops := {}
 var _hit := {}
 var _old_score := 0
+var _reversed := []
+var _rewind := 0.0
 var goal_targets := {}
 var _flights := []
 var _idle_frame := 0.0
@@ -49,7 +59,9 @@ var _glow := GradientTexture2D.new()
 func _ready() -> void:
 	_floor.show_behind_parent = true
 	add_child(_floor)
-	_floor.draw.connect(_draw_floor)
+	add_child(grains)
+	_shine.shader = preload("res://scripts/shaders/jewels.gdshader")
+	material = _shine
 	_glow.width = 128
 	_glow.height = 128
 	_glow.fill = GradientTexture2D.FILL_RADIAL
@@ -61,6 +73,8 @@ func _ready() -> void:
 
 
 func attach(b: Board, enter := true) -> void:
+	_rewind = 0
+	_reversed = []
 	board = b
 	_replay = false
 	tiles = board.cells.duplicate()
@@ -75,15 +89,33 @@ func attach(b: Board, enter := true) -> void:
 	cancel_touch()
 	_forget_hint()
 	_phase(DEAL if enter else IDLE,0.48)
-	_floor.queue_redraw()
+	_style_floor()
 	queue_redraw()
+
+
+func rewind(b: Board) -> void:
+	var outgoing := tiles
+	attach(b,false)
+	_reversed = outgoing
+	_rewind = 0.31
 
 
 func layout(origin: Vector2, pitch: float) -> void:
 	position = origin
 	unit = pitch
-	_floor.queue_redraw()
+	_style_floor()
 	queue_redraw()
+
+
+func _style_floor() -> void:
+	if board == null:
+		return
+	_floor.setup(board.w,unit,tiles,sand,look)
+	grains.setup(board.w, board.h, unit, tiles)
+	grains.color = Styles.LIGHT[look]
+	grains.reduced = reduced
+	_shine.set_shader_parameter("glint",Styles.LIGHT[look])
+	_shine.set_shader_parameter("lacquer",float(look>0))
 
 
 func center(i: int) -> Vector2:
@@ -101,6 +133,7 @@ func at(pos: Vector2) -> int:
 func cancel_touch() -> void:
 	_touch = -1
 	selected = -1
+	_pull = Vector2.ZERO
 
 
 func _forget_hint() -> void:
@@ -114,6 +147,8 @@ func press(pos: Vector2) -> void:
 	_forget_hint()
 	_touch = at(pos)
 	_anchor = pos
+	_hold = 0.0
+	_pull = Vector2.ZERO
 	if _touch < 0:
 		selected = -1
 	queue_redraw()
@@ -123,6 +158,8 @@ func drag(pos: Vector2) -> void:
 	if _touch < 0 or state != IDLE:
 		return
 	var shift := pos-_anchor
+	_pull = shift.limit_length(unit*.27)*0.75
+	queue_redraw()
 	if shift.length() < 0.29*unit:
 		return
 	var v := Vector2(signf(shift.x),0) if absf(shift.x)>absf(shift.y) else Vector2(0,signf(shift.y))
@@ -195,7 +232,8 @@ func _flash() -> void:
 	tiles = _wave.before
 	var combo: String = _wave.combo
 	var firing: Array = _wave.fired
-	var duration := 0.205
+	var duration := 0.23 if _wave.created.is_empty() else 0.405
+	_forge_sound = false
 	if not firing.is_empty():
 		duration = 0.38
 		for event in firing:
@@ -215,6 +253,9 @@ func _flash() -> void:
 	_hit.clear()
 	for i in _wave.hits:
 		_hit[i] = true
+	_afterglow = minf(1,0.12*_depth+.025*_hit.size())
+	impact.emit(_afterglow)
+	grains.burst(_wave.hits,_depth,not combo.is_empty())
 	audio.cascade(_depth,_hit.size(),_wave.created.size(),firing.size(),not combo.is_empty())
 	_phase(FLASH,duration)
 
@@ -239,8 +280,10 @@ func _fall() -> void:
 	goals = _wave.goals
 	if sand != _wave.sand:
 		sand = _wave.sand
+		_floor.layers = sand
 		_floor.queue_redraw()
 	hud_changed.emit()
+	_landed = false
 	_drops.clear()
 	var distance := 1
 	for pair in _wave.falls:
@@ -252,7 +295,7 @@ func _fall() -> void:
 		audio.play("reshuffle")
 		_phase(MIX,0.52)
 	else:
-		_phase(FALL,0.20+sqrt(distance)*0.07)
+		_phase(FALL,0.212+sqrt(distance)*0.077)
 
 
 func _step() -> void:
@@ -265,7 +308,8 @@ func _step() -> void:
 		FLASH:
 			_fall()
 		FALL, MIX:
-			audio.play("land")
+			if not _landed:
+				audio.play("land")
 			if _depth < _waves.size():
 				_flash()
 			elif board.won():
@@ -282,12 +326,27 @@ func _process(delta: float) -> void:
 	if not visible or board == null:
 		return
 	clock += delta if not reduced else 0.0
+	if _rewind>0:
+		_rewind = maxf(0.,_rewind-delta)
+		queue_redraw()
+	_hold += delta
+	_afterglow = maxf(0,_afterglow-delta*1.5)
+	_shine.set_shader_parameter("tempo",clock)
+	_shine.set_shader_parameter("surge",0.0 if reduced else _afterglow)
+	if state == FLASH and not _forge_sound and not _wave.created.is_empty() and _elapsed+delta >= _length*.58:
+		audio.play("forge")
+		_forge_sound = true
+	if state == FALL and not _landed and _elapsed+delta >= _length*.66:
+		_landed = true
+		audio.play("land")
 	if banner_time > 0:
 		banner_time = maxf(0,banner_time-delta)
-		if banner_time == 0:
+		if banner_time<.17 or banner_total-banner_time<.24:
 			hud_changed.emit()
 	if state != IDLE:
 		_elapsed += delta
+		if state == FALL and not reduced:
+			hud_changed.emit()
 		if _elapsed >= _length:
 			_step()
 		queue_redraw()
@@ -301,48 +360,11 @@ func _process(delta: float) -> void:
 		queue_redraw()
 
 
-func _draw_floor() -> void:
-	if board == null:
-		return
-	var extent := Vector2(board.w,board.h)*unit
-	var r := Rect2(Vector2.ZERO,extent)
-	var f := _floor
-	# A double inlaid rail with lapis and turquoise corner studs.
-	f.draw_rect(r.grow(17),Color("060f1c"))
-	f.draw_rect(r.grow(15),Color("cd8a3d"),false,3)
-	f.draw_rect(r.grow(11),Color("ffd97a"),false,2)
-	f.draw_rect(r.grow(7),Color("155060"),false,5)
-	f.draw_rect(r.grow(4),Color("bb853f"),false,2)
-	for corner in [Vector2.ZERO,Vector2(extent.x,0),extent,Vector2(0,extent.y)]:
-		var side: Vector2 = (corner-extent*0.5).sign()
-		var anchor: Vector2 = corner+side*10.0
-		for axis in [Vector2.RIGHT,Vector2.DOWN]:
-			f.draw_line(anchor,anchor-axis*side*45,GOLD,5,true)
-			f.draw_line(anchor-axis*side*50,anchor-axis*side*61,JADE,5,true)
-		f.draw_circle(anchor,11,BRONZE)
-		f.draw_circle(anchor,9,LIGHT)
-		f.draw_circle(anchor,6,Color("047d8b"))
-		f.draw_circle(anchor-Vector2(1,1),3,JADE)
-	for i in tiles.size():
-		var p := center(i)
-		if tiles[i] < 0:
-			f.draw_circle(p,unit*0.12,Color("15303a"),false,1.6,true)
-			f.draw_circle(p,unit*0.05,Color("15303a"))
-			continue
-		var rect := Rect2(p-Vector2.ONE*unit*0.5,Vector2.ONE*unit).grow(-1)
-		var even := (i/board.w + i%board.w)%2 == 0
-		var color := Color("17485b") if even else Color("12374c")
-		if sand[i]:
-			color = Color("c38140") if sand[i] == 1 else Color("f7c86b")
-		f.draw_rect(rect,color)
-		f.draw_line(rect.position,rect.position+Vector2(rect.size.x,0),Color("ffffff14"),2)
-		if sand[i]:
-			f.draw_rect(rect.grow(-2),LIGHT,false,3)
-			for k in 13:
-				var dot := Vector2(fmod(k*0.618,1),fmod(k*0.732,1))
-				f.draw_circle(rect.position+rect.size*dot,1.9,Color("ffe495"))
-			if sand[i] > 1:
-				f.draw_rect(rect.grow(-7),BRONZE,false,3)
+func score_display() -> int:
+	if state!=FALL or reduced:
+		return shown_score
+	var u := smoothstep(0.,0.87,_elapsed/_length)
+	return roundi(lerpf(_old_score,shown_score,u))
 
 
 func _aura(p: Vector2, radius: float, color: Color) -> void:
@@ -356,7 +378,7 @@ func _draw() -> void:
 	var pulse := 0.5 + sin(clock*5.5)*0.5
 	var special := state == SWAP or state == REJECT
 	var focus := _touch if _touch != -1 else selected
-	var size := unit*0.825
+	var size := unit*0.845
 	for i in tiles.size():
 		var code: int = tiles[i]
 		if code < 0 or (special and (i == _a or i == _b)):
@@ -366,43 +388,85 @@ func _draw() -> void:
 		var tint := Color.WHITE
 		var stretch := Vector2.ONE
 		if state == IDLE:
+			if _rewind>0 and _reversed[i]!=code:
+				var restore := smoothstep(0.,.77,1.-_rewind/.31-.18*(1.-pos.y/(unit*board.h)))
+				var shift := 0.0 if reduced else unit*.27
+				jewel(pos+Vector2(0,-restore*shift),_reversed[i],size,Color(1,1,1,1-restore))
+				tint.a = restore
+				pos.y += shift*(1.-restore)
+				if not reduced:
+					scale_by = 1.+.22*sin(PI*restore)
 			if i == focus or i in hint:
 				var c := LIGHT if i == focus else JADE
 				var select := Rect2(pos-Vector2.ONE*unit*0.5,Vector2.ONE*unit).grow(-2)
-				draw_rect(select,Color(c,0.22))
-				draw_rect(select,Color(c,0.7+pulse*0.3),false,4.0,true)
-				scale_by = 1.06 if i == focus else 0.92+pulse*0.11
+				glass(select,unit*.19,Color(c,0.18),Color(c,0.74+pulse*0.26),3)
+				if i == _touch and not reduced:
+					pos += _pull
+					var grip := sin(minf(1,_hold/.17)*PI)
+					stretch = Vector2(1+.16*grip,1-.13*grip)
+				scale_by = 1.085 if i == focus else 0.95+pulse*0.12
 			if code >= 10:
-				scale_by *= 0.92+pulse*0.055
+				scale_by *= 0.91+pulse*0.07
+				pos.y += (pulse-.5)*unit*.047
 		elif state in [DEAL,MIX]:
-			var show := clampf((t-0.36*(i/board.w)/float(board.h))/0.64,0,1)
-			tint.a = show
+			var delay := 0.26*float(i/board.w)/board.h + 0.12*absf((i%board.w+0.5)/board.w-0.5)
+			var show := clampf((t-delay)/.66,0,1)
+			tint.a = smoothstep(0,.58,show)
 			if not reduced:
-				scale_by = 1-pow(1-show,3)+0.11*sin(PI*show)
-				pos.y -= unit*(1-show)*0.4
+				scale_by = 1.0-pow(1.0-show,3.0)+.145*sin(show*TAU-PI*.62)*sin(PI*show)
+				pos.y -= unit*(1-show)*(1-show)*0.73
+				stretch = Vector2(1+.135*sin(show*PI),1-.09*sin(show*PI))
 		elif state == FLASH and _hit.has(i):
-			var hit_t := clampf((t-0.22)/0.78,0.0,1.0) if not _wave.fired.is_empty() else t
+			var stagger := minf(.17,float(i%board.w+i/board.w)*.014)
+			var ht := clampf((t-stagger)/(1.-stagger),0.,1.)
 			if reduced:
-				tint.a = 1.0-hit_t
+				tint.a = 1.-ht
+			elif _wave.forge.has(i):
+				# Siphon all matched stones into the actual spawning cell.
+				var destination := center(_wave.forge[i])
+				var pull := smoothstep(.08,.68,ht)
+				var mid := pos.lerp(destination,pull)
+				mid.y -= unit*.16*sin(pull*PI)
+				_aura(mid,unit*.68,Color(FACES[code%10],.64*sin(ht*PI)))
+				if i != _wave.forge[i] and ht < .68:
+					var tail := pos.lerp(mid,.7)
+					draw_line(tail,mid,Color(LIGHT,.65*sin(pull*PI)),unit*.094,true)
+				pos = mid
+				scale_by = (1.-pull)*(1.+.16*sin(ht*TAU))
 			else:
-				_aura(pos,unit*0.86,Color(FACES[code%10],sin(hit_t*PI)*0.91))
-				scale_by = (1+0.2*sin(hit_t*PI))*maxf(0,1.0-pow(hit_t*1.32,3))
-				tint = Color.WHITE*(1.0+hit_t)
-				tint.a = 1
+				var hit_t := smoothstep(.16,.96,ht) if not _wave.fired.is_empty() else ht
+				var coil := sin(PI*clampf(hit_t/.3,0.,1.))
+				stretch = Vector2(1.+coil*.17,1.-coil*.16)
+				var release := smoothstep(.24,.9,hit_t)
+				_aura(pos,unit*(.66+release*.35),Color(FACES[code%10],sin(hit_t*PI)*.88))
+				scale_by = (1.+.24*sin(release*PI*1.32))*(1.-release)
+				tint = Color.WHITE.lerp(Color(1.8,1.8,1.8),release)
 		elif state == FALL and _drops.has(i):
 			if reduced:
 				tint.a = t
 			else:
-				var delay := 0.06*fmod(i*0.614,1)
-				var progress := clampf((t-delay)/0.77,0,1)
-				pos.y -= unit*_drops[i]*(1.0-progress*progress)
-				var rebound := clampf((t-delay-0.77)/0.17,0,1)
-				pos.y -= 0.078*unit*sin(rebound*PI)
-				stretch = Vector2(1,1.0+0.09*progress-0.09*rebound)
-				if pos.y < unit*0.5:
-					tint.a = clampf((pos.y+unit*0.25)/unit/0.75,0,1)
+				var rows: int = _drops[i]
+				var lag := 0.075*fmod((i%board.w)*.738,1.)+.055*(1.-float(i/board.w)/board.h)
+				var u := clampf((t-lag)/(.99-lag),0.,1.)
+				var flight := minf(1.,u/.615)
+				var hit := maxf(0.,(u-.615)/.385)
+				var heft := minf(1.0,.42+rows*.165)
+				var squash := sin(PI*minf(1.0,hit*3.55))
+				var bounce := clampf((hit-.145)/.855,0.,1.)
+				var echo := sin(bounce*PI)*heft
+				var force := heft*(.30*squash-.14*flight*float(u<.615)-.16*sin(bounce*TAU)*(1.-bounce))
+				stretch = Vector2(1.+force*.8,1.-force)
+				pos.y -= unit*(rows*(1.-flight*flight)+.19*echo-.36*force)
+				if pos.y < unit*.5:
+					tint.a = clampf((pos.y+unit*.23)/unit/.73,0,1)
 					if tint.a == 0:
 						continue
+				if flight>.70 and flight<1.0 and rows>1:
+					jewel(pos-Vector2(0,unit*.23),code,size,Color(1,1,1,.17),stretch)
+				if hit>0 and hit<.6 and rows>1:
+					for d in [-1.,1.]:
+						var kick := pos+Vector2(d*(.28+hit*.42),.28-sin(hit*4.2)*.22)*unit
+						sparkle(kick,unit*.074*(1-hit/.6),LIGHT)
 		elif state == FINISH and not reduced:
 			var wave := clampf(3.2*t-1.9*float(i)/tiles.size(),0,1)
 			scale_by += 0.13*sin(wave*PI)
@@ -414,8 +478,10 @@ func _draw() -> void:
 			t = smoothstep(0.57,1.0,t)
 		var amount := sin(t*PI)*0.72 if state==REJECT else smoothstep(0,1,t)
 		if _a != _b:
-			jewel(center(_b).lerp(center(_a),amount),tiles[_b],size)
-		jewel(center(_a).lerp(center(_b),amount),tiles[_a],size*(1.0+sin(t*PI)*0.12))
+			var arc := (center(_a)-center(_b)).orthogonal()*.12*sin(PI*amount) if not reduced else Vector2.ZERO
+			jewel(center(_b).lerp(center(_a),amount)+arc,tiles[_b],size*(1.-.08*sin(t*PI)))
+		var lead := (center(_b)-center(_a)).orthogonal()*.12*sin(PI*amount) if not reduced else Vector2.ZERO
+		jewel(center(_a).lerp(center(_b),amount)+lead,tiles[_a],size*(1.0+sin(t*PI)*0.16))
 	elif state == IDLE and not hint.is_empty():
 		if hint[0] != hint[1]:
 			var a := center(hint[0])
@@ -442,15 +508,16 @@ func _draw() -> void:
 			var p := center_hit + Vector2(0,-unit*(0.16+0.47*t))
 			text_at("+%d" % gain,p,36,Color(LIGHT,1-t*t),false,200,8)
 	if state in [FLASH,FALL] and _depth >= 3 and not reduced:
-		var color := Color(GOLD if _depth < 5 else JADE,0.78)
-		var amount := t*0.5 + (0.5 if state == FALL else 0.0)
-		var extent := unit*Vector2(board.w,board.h)
-		for d in [-1,1]:
-			var start := Vector2(extent.x/2,-11)
-			var travel := Vector2(d*(extent.x/2+11),extent.y+22)
-			var sweep := start + travel * Vector2(clampf(amount*3.5,0,1),smoothstep(0.28,1,amount))
-			_aura(sweep,unit*0.81,color)
-			sparkle(sweep,unit*0.24,LIGHT)
+		# Follow the silhouette itself with racing glints.
+		var amount := t*.5 + (.5 if state==FALL else 0.)
+		for path in _floor.rails:
+			if path.size()<70:
+				continue
+			for d in [0.,.5]:
+				var j := floori(fposmod(amount+d,1.)*path.size())
+				var sweep: Vector2 = path[j]
+				_aura(sweep,unit*.79,Color(Styles.LIGHT[look],.66))
+				sparkle(sweep,unit*.23,LIGHT)
 
 
 func _collect(t: float) -> void:
@@ -487,9 +554,20 @@ func _effects(t: float) -> void:
 				var end := Vector2(board.w,board.h)*unit
 				var a := p-v*p*burn
 				var b := p+v*(end-p)*burn
-				draw_line(a,b,Color("ffb723",bright*0.4),unit*0.59*bright,true)
-				draw_line(a,b,main,unit*0.21*bright,true)
-				draw_line(a,b,Color(Color.WHITE,bright),unit*0.075*bright,true)
+				var beam: Color = Styles.LIGHT[look]
+				var heat := sin(PI*progress)
+				for k in 5:
+					draw_line(a,b,Color(beam,heat*(0.06+.025*k)),unit*(.88-.135*k)*heat,true)
+				draw_line(a,b,Color(beam,heat),unit*.155*heat,true)
+				draw_line(a,b,Color(Color.WHITE,heat),unit*.066*heat,true)
+				for tip in [a,b]:
+					_aura(tip,unit*.85,Color(beam,heat))
+					sparkle(tip,unit*.45*heat,LIGHT)
+					for k in 4:
+						var shift := v.orthogonal()*(.21+.066*k)*unit*(1 if k%2==0 else -1)
+						var flight := fposmod(progress*1.63+k*.64,1.)
+						var at := p.lerp(tip,flight)+shift
+						draw_line(at,at.lerp(p+shift,.28),Color(beam,heat*sin(PI*flight)),2.4,true)
 			3:
 				var radius := (2.5 if _wave.combo=="3+3" else 1.55)*unit*sqrt(progress)
 				_aura(p,radius*1.25,Color("ffa92b",bright*0.92))
@@ -513,8 +591,19 @@ func _effects(t: float) -> void:
 	for i in _wave.hits:
 		var pos := center(i)
 		if _wave.created.has(i):
-			_aura(pos,unit,Color(GOLD,t))
-			sparkle(pos,unit*0.56*t,PEARL)
+			var ignite := smoothstep(.49,.84,t)
+			var cone := clampf((t-.46)/.54,0.,1.)
+			var accent: Color = Styles.LIGHT[look]
+			_aura(pos,unit*1.38,Color(accent,sin(PI*cone)*.88))
+			for k in 7:
+				var v := Vector2.from_angle(k*TAU/7+cone*1.4)
+				var reach := .42+.51*cone
+				sparkle(pos+unit*reach*v,unit*.13*sin(cone*PI),accent)
+			if ignite>.005:
+				draw_circle(pos,unit*(.18+.72*cone),Color(accent,1.-cone),false,2.5,true)
+				var scale_up := ignite*(1.+.24*sin(smoothstep(.12,1.,cone)*PI))
+				jewel(pos,_wave.created[i],unit*.85*scale_up)
+				sparkle(pos,unit*.7*sin(cone*PI),Color(PEARL,1.-cone))
 		elif t > 0.42:
 			sparkle(pos,unit*(1-t)*0.7,Color(LIGHT,bright))
 	_flecks(t*0.47)
@@ -524,12 +613,25 @@ func _flecks(t: float) -> void:
 	if t <= 0.12 or t >= 0.995:
 		return
 	var f := (t-0.12)/0.88
-	var density := 7 if _wave.hits.size() < 12 else 4
+	var density := 9 if _wave.hits.size() < 12 else 4
 	for idx in _wave.hits:
+		if _wave.forge.has(idx):
+			continue
 		var origin := center(idx)
 		for k in density:
-			var v := Vector2.from_angle(idx*1.46+k*TAU/density)
-			var p := origin + v*unit*(0.3+0.88*f)*(0.8+0.24*sin(idx+k)) + Vector2(0,unit*0.57*f*f)
-			var c: Color = LIGHT if k%2 else FACES[_wave.before[idx]%10]
-			var radius := unit*(0.073 if k%2 else 0.108)*(1.0-f)
-			lozenge(p,radius*0.67,radius,Color(c,1.0-f*f))
+			var v := Vector2.from_angle(idx*1.46+k*TAU/density+.38*sin(idx*k))
+			var p := origin + v*unit*(.22+1.22*(1.-pow(1.-f,2)))*(.9+.33*sin(idx+k)) + Vector2(0,unit*.98*f*f)
+			var c: Color = Styles.LIGHT[look] if k%2 else FACES[_wave.before[idx]%10]
+			var radius := unit*(.087 if k%2 else .146)*(1.-f)
+			if k%2:
+				match look:
+					1,6: sparkle(p,radius*1.65,c)
+					5: draw_circle(p,radius*1.42,c,false,1.6,true)
+					2: draw_line(p-v*radius*2,p+v*radius*2,c,radius,true)
+					_: lozenge(p,radius*.67,radius,Color(c,1.-f*f))
+			else:
+				# Spinning shards have a bright fractured edge and darker back face.
+				var a := v.rotated(f*(5.+k))*radius
+				var b := a.orthogonal()*(.44+.22*sin(k+f*7))
+				draw_primitive(PackedVector2Array([p+a,p+b,p-a*.83,p-b*.56]),
+					PackedColorArray([c.lightened(.66),c,c.darkened(.36),c]),PackedVector2Array())

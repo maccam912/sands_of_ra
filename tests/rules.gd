@@ -2,6 +2,7 @@ extends SceneTree
 ## Standalone and deterministic. Use -- --balance for the larger survey.
 
 const Board := preload("res://scripts/board.gd")
+const VisiblePlayer := preload("res://tests/visible_player.gd")
 var failures := 0
 var checks := 0
 
@@ -13,6 +14,8 @@ func _initialize() -> void:
 	_combinations()
 	_chain_and_sand()
 	_persistence()
+	_legacy()
+	_stars()
 	_generation()
 	_survey(480 if "--balance" in OS.get_cmdline_user_args() else 120)
 	print("%d rules checks, %d failures" % [checks, failures])
@@ -33,22 +36,23 @@ func _opening_and_invalid_moves() -> void:
 	var b := Board.new()
 	b.start(1)
 	var before := b.save_state()
-	_check(b.hint() == [31, 24], "Opening suggestion")
-	for m in [[0, 0], [0, 1], [0, 8], [6, 7], [2, 49], [-1, 6], [1, 3]]:
+	_check(b.hint() == [40, 31], "Opening suggestion")
+	for m in [[0, 0], [0, 1], [0, 8], [8, 9], [2, 72], [-1, 6], [1, 3]]:
 		_check(b.play(m[0], m[1]).is_empty(), "Rejected illegal move %s" % [m])
 	_check(before == b.save_state(), "Hints and invalid moves must leave progress and RNG alone")
-	var waves := b.play(31, 24)
-	_check(waves[0].created == {24: 10} and waves[0].goals[0].done == 4, "Four earns a row and collects all four")
-	_check(waves[0].before[31] == before.cells[24] and before.cells[31] == waves[0].before[24], "Pre-clear snapshot follows swap")
+	var waves := b.play(40, 31)
+	_check(waves[0].created == {31: 10} and waves[0].goals[0].done == 4, "Four earns a row and collects all four")
+	_check(waves[0].before[40] == before.cells[31] and before.cells[40] == waves[0].before[31], "Pre-clear snapshot follows swap")
 	_check(b.moves == 1, "One move for swap plus all cascades")
+	_check(b.cells[31] == 10 and b.goals[0].done == 4, "Opening ray stays available for tap")
 	b.start(3)
-	b.cells[2] += 10
-	_check(b.play(2, 1).is_empty(), "Even a power cannot swap into a hole")
+	b.cells[3] += 10
+	_check(b.play(3, 2).is_empty(), "Even a power cannot swap into a hole")
 
 
 func _fixture() -> Board:
 	var b := Board.new()
-	b.start(1)
+	b.start(1, 1)
 	b.colors = 5
 	for i in 49:
 		b.cells[i] = 1 + (i % 7 + 2 * (i / 7)) % 4
@@ -77,9 +81,12 @@ func _creation_shapes() -> void:
 		var wave: Dictionary = b.play(example[1], example[2])[0]
 		_check(wave.hits.size() == example[0].size(), "All and only the matched cells count")
 		if example[3] == Board.NONE:
-			_check(wave.created.is_empty(), "A three does not make a power")
+			_check(wave.created.is_empty() and wave.forge.is_empty(), "A three does not make a power")
 		else:
 			_check(wave.created == {24: 10 * example[3]}, "Creation at destination for %s" % [example])
+			_check(wave.forge.size() == wave.hits.size(), "Every matched tile animates into the power")
+			for i in wave.hits:
+				_check(wave.forge.get(i) == 24, "Forge destination before gravity")
 	# Two horizontal triples bridged by a third run must merge transitively.
 	var b := _fixture()
 	for i in [8, 9, 10, 17, 24, 25, 26]:
@@ -101,7 +108,7 @@ func _tap_and_swipe() -> void:
 			b._swap(m[0], m[1])
 			var wave: Dictionary = b.play(m[0], m[1])[0]
 			_check(wave.fired.size() == 1 and wave.fired[0][0] == at and wave.fired[0][1] == power, "Tap or move then fire")
-			_check(wave.combo.is_empty() and at in wave.hits, "Single activation")
+			_check(wave.combo.is_empty() and at in wave.hits and wave.forge.is_empty(), "Single activation")
 			for i in 49:
 				var dx := absi(i % 7 - at % 7)
 				var dy := absi(i / 7 - at / 7)
@@ -187,6 +194,66 @@ func _persistence() -> void:
 		_check(not b.restore({"level": n}), "Reject truncated save")
 
 
+func _legacy() -> void:
+	# The previous release used a different silhouette, deal and objective
+	# stream. Undo, replay highlights and continued moves retain version 1.
+	var before := Board.new()
+	var resumed := Board.new()
+	for n in [1, 2, 3, 7, 9, 10, 11, 23, 54, 129, 10248, 9007199254740993]:
+		before.start(n, 1)
+		var gesture := before.hint()
+		var snapshot := before.save_state()
+		_check(resumed.restore(snapshot), "Can restore a legacy highlight")
+		var waves := before.play(gesture[0], gesture[1])
+		_check(waves == resumed.play(gesture[0], gesture[1]), "Exact legacy highlight playback")
+		if n == 1:
+			_check(before.w == 7 and before.h == 7 and gesture == [31, 24], "Old opening geometry and hint")
+			_check(before.score == 130 and before.cells[24] == 10 and before.par == 8, "Old opening reward")
+		snapshot = before.save_state()
+		_check(snapshot.version == 1 and resumed.restore(snapshot), "Legacy remains resumable after a turn")
+		_check(resumed.save_state() == snapshot, "Legacy state persisted exactly")
+	resumed.start(1)
+	_check(resumed.version == Board.VERSION and resumed.shape_name == "Winged Scarab", "New starts use the new campaign")
+
+
+func _stars() -> void:
+	var b := Board.new()
+	b.start(1)
+	_check(b.stars() == 0, "Stars require finishing every goal")
+	for n in range(1, 41):
+		_check(Board.star_count(n, n) == 3, "Par earns three stars")
+		_check(Board.star_count(n + 1, n) == 2, "An extra move earns two stars")
+		var upper := ceili(n * 7.0 / 5.0)
+		_check(Board.star_count(upper, n) == 2, "Last two-star turn counts")
+		_check(Board.star_count(upper + 1, n) == 1, "Unlimited moves still earn a star")
+	b.moves = 100
+	while not b.won() and b.moves < 160:
+		var m := b.hint()
+		b.play(m[0], m[1])
+	_check(b.won() and b.stars() == 1, "Progress after par is unrestricted")
+
+
+func _check_shape(b: Board) -> void:
+	var name := b.shape_name
+	var rows: Array = Board.Levels.SHAPES[name]
+	_check(b.w <= 9 and b.h <= 10 and b.cells.has(Board.HOLE), "Distinct silhouette fits portrait")
+	for y in b.h:
+		_check(rows[y].length() == b.w, "Consistent row width in " + name)
+		for x in b.w:
+			_check((b.cells[y * b.w + x] == Board.HOLE) == (rows[y][x] == "."), "Mask matches " + name)
+	# Color every tile alike. Every square must belong to a line or square
+	# match, including the narrowest point of each glyph.
+	var playable := 0
+	for i in b.cells.size():
+		if b.cells[i] != Board.HOLE:
+			b.cells[i] = 0
+			playable += 1
+	var covered := 0
+	for group in b._groups():
+		covered += group.members.size()
+	_check(covered == playable, "No unmatchable tiles on " + name)
+
+
 func _generation() -> void:
 	var b := Board.new()
 	var shapes := {}
@@ -198,42 +265,63 @@ func _generation() -> void:
 		for i in b.cells.size():
 			shape += "." if b.cells[i] < 0 else "#"
 			layers += b.sand[i]
-		shapes[shape] = true
+		if shapes.has(shape):
+			_check(n - shapes[shape] >= 25, "No recent shape repeated")
+		shapes[shape] = n
 		for goal in b.goals:
 			kinds[goal.kind] = true
 			_check(goal.need > 0 and goal.color < b.colors, "Goal validity")
 			if goal.kind == "sand":
 				_check(goal.need == layers, "Sand goal matches layers")
 		_check(b._groups().is_empty() and b._has_move(), "Opening is settled and playable")
-	_check(shapes.size() == 20 and kinds.size() == 7, "Survey reaches all shapes and objectives")
+		if n <= Board.Levels.SHAPES.size():
+			_check_shape(b)
+	_check(shapes.size() == Board.Levels.SHAPES.size() and kinds.size() == 7, "All shapes and objectives appear")
 
 
 func _survey(count: int) -> void:
-	# Compare hint-following and more casual play, including legal moves
-	# chosen uniformly without tactical knowledge. All styles must progress.
+	# Same casual policy and local RNG seed per level for the short and
+	# extended surveys. Stars and completion length are tracked separately.
 	var b := Board.new()
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 82
-	for random_rate in [0.0, 0.60, 1.0]:
+	var player := VisiblePlayer.new()
+	for strategy in ["Visible", "Hints", "Mixed", "Random"]:
+		var random_rate: float = {"Visible": 0.0, "Hints": 0.0, "Mixed": 0.6, "Random": 1.0}[strategy]
 		var total_moves := 0
 		var at_par := 0
 		var chains := 0
 		var max_depth := 0
+		var longest := 0
+		var periods := {}
+		var lengths := []
+		var long_count := 0
 		for n in range(1, count + 1):
 			b.start(n)
-			while not b.won() and b.moves < 120:
-				var m := b.hint()
-				if random_rate >= rng.randf():
+			rng.seed = 101 * n + roundi(100 * random_rate)
+			player.rng.seed = 167 * n
+			var first_power := 0
+			var first := []
+			while not b.won() and b.moves < 150:
+				var m := []
+				if strategy == "Visible":
+					m = player.choose(b)
+				elif random_rate >= rng.randf():
 					var legal := []
 					for i in b.cells.size():
 						for j in [i, i + 1, i + b.w]:
 							if b._valid(i, j):
 								legal.append([i, j])
 					m = legal[rng.randi_range(0, legal.size() - 1)]
+				else:
+					m = b.hint()
 				if m.is_empty():
 					_check(false, "No legal move at level %d" % n)
 					return
 				var waves := b.play(m[0], m[1])
+				if b.moves == 1:
+					first = m
+				if first_power == 0 and waves.any(func(wave): return not wave.created.is_empty()):
+					first_power = b.moves
 				if waves.is_empty():
 					_check(false, "Illegal suggestion at level %d" % n)
 					return
@@ -242,11 +330,36 @@ func _survey(count: int) -> void:
 				chains += int(waves.size() >= 4)
 				max_depth = maxi(max_depth, waves.size())
 			_check(b.won(), "Can finish level %d" % n)
+			if strategy == "Visible" and n == 1:
+				_check(first_power == 1, "Opening power easy to spot without hints")
 			at_par += int(b.moves <= b.par)
+			longest = maxi(longest, b.moves)
+			lengths.append(b.moves)
+			long_count += int(b.moves > 30)
+			if strategy == "Visible" and (n <= 10 or b.moves > 32) and count > 120:
+				print("L%d %s %d/%d colors %d first %s first power %d " % [n, b.shape_name, b.moves, b.par, b.colors, first, first_power], b.goals.map(func(g): return g.kind + str(g.need)))
 			total_moves += b.moves
-		if random_rate == 0.0:
-			_check(at_par * 100 / count >= 70, "Par attainable on most levels by following hints")
-		_check(total_moves >= count * 6 and total_moves <= count * 24, "Reasonable length")
+			var period := mini((n - 1) / 30, 4)
+			if not periods.has(period):
+				periods[period] = {"count": 0, "moves": 0, "stars": [0, 0, 0, 0]}
+			var stats: Dictionary = periods[period]
+			stats.count += 1
+			stats.moves += b.moves
+			stats.stars[b.stars()] += 1
+		_check(periods[0].moves * 1.3 < periods[3].moves, "Later levels take more moves")
+		if strategy == "Visible":
+			_check(long_count * 100 / count < 8, "Tactical play rarely needs more than 30 moves")
+			_check(periods[0].stars[3] > periods[3].stars[3], "Optional par gets harder")
+		if strategy == "Hints":
+			_check(periods[0].stars[3] >= 22, "Gentle introduction")
+			_check(at_par * 100 / count >= 55, "Three stars attainable on most levels by following hints")
+		_check(total_moves >= count * 6 and total_moves <= count * 30, "Reasonable length")
 		_check(chains * 100 / total_moves >= 4, "Frequent spectacular cascades")
-		print("%d levels, %d%% random, %.2f moves on average, %d%% at par, %d%% chains of 4+, longest %d" % [
-			count, roundi(100 * random_rate), float(total_moves) / count, at_par * 100 / count, chains * 100 / total_moves, max_depth])
+		lengths.sort()
+		print("%s, %d boards, %.2f moves, P90 %d, max %d, %d over 30 moves, %d%% at par, %d%% chains of 4+, longest %d" % [
+			strategy, count, float(total_moves) / count, lengths[count * 9 / 10], longest, long_count, at_par * 100 / count, chains * 100 / total_moves, max_depth])
+		for p in periods:
+			var s: Dictionary = periods[p]
+			print("  %d–%d, %.1f moves, %d%% / %d%% / %d%% with 3 / 2 / 1 stars" % [
+				p * 30 + 1, p * 30 + s.count, float(s.moves) / s.count, s.stars[3] * 100 / s.count,
+				s.stars[2] * 100 / s.count, s.stars[1] * 100 / s.count])

@@ -3,24 +3,26 @@ extends Node2D
 
 const GOLD := Color("f6ca70")
 const LIGHT := Color("fff2bd")
-const PEARL := Color("fff8e0")
+const PEARL := Color("fffaf1")
 const JADE := Color("67f2d3")
-const MUTED := Color("aacbd5")
-const INK := Color("06182a")
+const MUTED := Color("b8cddf")
+const INK := Color("081426")
 const BRONZE := Color("915329")
 const TRIM := Color("bf914a")
-const OCEAN := Color("0b3345")
+const OCEAN := Color("152940")
 const FACES := [Color("ff4353"), Color("31fff7"), Color("ffce35"), Color("d772ff"), Color("54f783"), Color("5d89ff")]
 const BODY := preload("res://assets/fonts/Barlow-SemiBold.ttf")
 const DISPLAY := preload("res://assets/fonts/Cinzel.ttf")
 const JEWELS := preload("res://assets/art/jewels.png")
-const VISTAS := preload("res://assets/art/landscapes.png")
+const Styles := preload("res://scripts/styles.gd")
+const STAR := preload("res://assets/art/star.png")
+var look := 0
+var _round := StyleBoxFlat.new()
 const REGIONS := [
 	Rect2(66, 63, 452, 418), Rect2(598, 10, 349, 489), Rect2(1032, 42, 444, 439),
 	Rect2(36, 533, 474, 419), Rect2(553, 520, 425, 441), Rect2(1041, 540, 427, 420),
 ]
 const POWERS := ["", "Sun ray", "Sun ray", "Nova", "Falcon", "Prism"]
-const PLACES := ["Giza", "Philae", "The Lotus Court"]
 const COMBOS := {
 	"1+1": "Twin rays", "1+2": "Twin rays", "2+2": "Twin rays",
 	"1+3": "Solar flare", "2+3": "Solar flare", "3+3": "Supernova",
@@ -31,13 +33,33 @@ const COMBOS := {
 
 var heading := FontVariation.new()
 var targets := {}
-var pressed := ""
+var _depressed := ""
+var _pressure := 0.0
+var _spring: Tween
+var pressed := "":
+	set(id):
+		if pressed == id:
+			return
+		pressed = id
+		if id:
+			_depressed = id
+			_pressure = 0.35
+		if _spring and _spring.is_running():
+			_spring.kill()
+		_spring = create_tween()
+		_spring.set_trans(Tween.TRANS_QUAD if id else Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		_spring.tween_method(_press_frame,_pressure,1.0 if id else 0.0,0.072 if id else 0.21)
 var clock := 0.0
+
+
+func _press_frame(value: float) -> void:
+	_pressure = value
+	queue_redraw()
 
 
 func _init() -> void:
 	heading.base_font = DISPLAY
-	heading.variation_opentype = { 0x77676874: 700 }
+	heading.variation_opentype = { 0x77676874: 570 }
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 
 
@@ -90,46 +112,91 @@ func rim(r: Rect2, corner: float, top: Color, bottom: Color) -> void:
 		PackedColorArray([top,top,top,bottom,bottom,bottom,bottom,top]))
 
 
-func panel(r: Rect2, cut := 19.0, top := OCEAN, base := INK) -> void:
-	rim(Rect2(r.position+Vector2(0,6),r.size),cut,Color("02111d"),Color("030d1a"))
-	rim(r,cut,LIGHT,BRONZE)
-	rim(r.grow(-3),cut-1,Color("573927"),GOLD)
-	rim(r.grow(-5),cut-2,top,base)
+func glass(r: Rect2, radius: float, fill: Color, border := Color.TRANSPARENT, width := 1) -> void:
+	_round.corner_detail = 10
+	_round.set_corner_radius_all(roundi(radius))
+	_round.bg_color = fill
+	_round.border_color = border
+	_round.set_border_width_all(width if border.a > 0 else 0)
+	draw_style_box(_round,r)
+
+
+func panel(r: Rect2, cut := 23.0, top := OCEAN, _base := INK) -> void:
+	glass(Rect2(r.position+Vector2(0,9),r.size).grow(2),cut+2,Color("02071854"))
+	var c := Color(top.lerp(INK,0.72).lerp(Styles.STONE[look],0.28),.965)
+	glass(r,cut,c,Color(Styles.LIGHT[look],.45),2)
+	glass(r.grow(-3),cut-2,Color.TRANSPARENT,Color("ffffff0f"),1)
 
 
 func button(id: String, p: Vector2, label: String, width: float, primary := false, height := 83.0, size := 32) -> void:
 	var r := Rect2(p.x-width/2,p.y-height/2,width,height)
 	targets[id] = r.grow(4)
-	if pressed == id:
-		r = r.grow(-4)
-		r.position.y += 3
-	var cut := minf(height*0.32,28.0)
-	panel(r,cut,Color("ffe791") if primary else Color("145067"),Color("ec931b") if primary else Color("092535"))
-	rim(Rect2(r.position+Vector2(9,8),Vector2(r.size.x-18,r.size.y*0.47)),cut*0.46, Color("fffcdc46"),Color("fff7b008"))
-	var c := Color("54240d") if primary else LIGHT
-	for sign_x in [-1,1]:
-		var anchor := r.get_center()+Vector2(sign_x*(r.size.x/2-24),0)
-		if width > 250:
-			lozenge(anchor,7,11,Color("a55516") if primary else TRIM)
-			lozenge(anchor,4,7,Color("13656a") if primary else JADE)
-	text_at(label,r.get_center(),size,c,true,width-(86 if width>250 else 29))
+	if _depressed == id:
+		r = r.grow(-4.6*_pressure)
+		r.position.y += 2.5*_pressure
+	var accent: Color = Styles.LIGHT[look]
+	var base: Color = Styles.STONE[look]
+	var rad := r.size.y*0.5
+	if primary:
+		glass(Rect2(r.position+Vector2(0,6),r.size),rad,Color(INK,.38))
+		glass(r,rad,accent,accent.lightened(.43),2)
+		text_at(label,r.get_center(),size,INK,false,width-38)
+	else:
+		glass(r,rad,base.lerp(INK,.37),Color(accent,.32),2)
+		text_at(label,r.get_center(),size,PEARL,false,width-30)
 
 
 func disc(p: Vector2, radius: float, body := OCEAN, edge := GOLD) -> void:
-	draw_circle(p+Vector2(0,3),radius+2,Color("03101cc2"),true,-1,true)
-	draw_circle(p,radius,edge,true,-1,true)
-	draw_circle(p,radius-2.5,INK,true,-1,true)
-	draw_circle(p,radius-5.0,body,true,-1,true)
-	draw_arc(p,radius-5,-PI,-0.2,30,Color("ffffff3f"),2,true)
+	draw_circle(p+Vector2(0,3),radius+1,Color("040c203a"),true,-1,true)
+	draw_circle(p,radius,Color(body.lerp(INK,.3),.94),true,-1,true)
+	draw_circle(p,radius,Color(edge,.45),false,1.65,true)
+
+
+func star(p: Vector2, size: float, frame := 0, tint := Color.WHITE) -> void:
+	if size < 1:
+		return
+	frame = posmod(frame,32)
+	var r := Rect2((frame%8)*192,(frame/8)*192,192,192)
+	draw_texture_rect_region(STAR,Rect2(p-Vector2.ONE*size/2,Vector2.ONE*size),r,tint)
+
+
+func count_stars(p: Vector2, size: float, n: int) -> void:
+	for k in 3:
+		var at := p + Vector2((k-1)*size,abs(k-1)*size*.08)
+		star(at,size,0,Color.WHITE if k<n else Color("8a9caf77"))
+
+
+func star_balance(id: String, p: Vector2, total: int) -> void:
+	var width := maxf(126,91+str(total).length()*16)
+	var r := Rect2(p-Vector2(width*.5,31),Vector2(width,62))
+	if id:
+		targets[id] = r.grow(9)
+	glass(r,31,Color("0b192cda"),Color("f7d49e5f"))
+	star(p+Vector2(-width*.5+35,0),45)
+	text_at(str(total),p+Vector2(23,0),31,LIGHT,false,width-61)
+
+
+func winged_sun(p: Vector2, radius: float, ink: Color) -> void:
+	draw_circle(p,radius,ink,true,-1,true)
+	draw_circle(p,radius*1.27,ink,false,1.65,true)
+	for d in [-1,1]:
+		for k in 5:
+			var a := p+Vector2(d*(1.56-k*.11),-0.22+0.30*k)*radius
+			var b := p+Vector2(d*(5.1-.56*k),-1.02+.55*k)*radius
+			var bend := Vector2(b.x*.54+a.x*.46,a.y)
+			draw_polyline(PackedVector2Array([a,bend,b]),Color(ink,1-k*.10),maxf(1.8,radius*.13),true)
+	for i in range(-3,4):
+		var v := Vector2.UP.rotated(i*.27)
+		draw_line(p+v*radius*1.58,p+v*radius*(2.18 if i==0 else 1.94),ink,1.85,true)
 
 
 func icon_button(id: String, p: Vector2, symbol: String, radius := 39.0, enabled := true) -> void:
 	if enabled:
 		targets[id] = Rect2(p-Vector2.ONE*(radius+8),Vector2.ONE*(radius*2+16))
-	if pressed == id:
-		radius *= 0.92
-	disc(p,radius,Color("156378") if pressed == id else OCEAN,GOLD if enabled else Color("546e73"))
-	glyph(p,symbol,radius*0.46,LIGHT if enabled else Color("71929b"))
+	if _depressed == id:
+		radius *= 1.-0.1*_pressure
+	disc(p,radius,Color("156378") if pressed == id else Styles.STONE[look],Styles.LIGHT[look] if enabled else Color("546e73"))
+	glyph(p,symbol,radius*0.44,PEARL if enabled else Color("71929b"))
 
 
 func glyph(p: Vector2, symbol: String, r: float, c: Color) -> void:
@@ -188,11 +255,11 @@ func jewel(p: Vector2, code: int, size: float, tint := Color.WHITE, stretch := V
 	var power := code / 10
 	if power:
 		var r := size*0.54
-		var gold := Color(LIGHT,tint.a)
+		var gold := Color(Styles.LIGHT[look],tint.a)
 		for i in 3:
 			draw_circle(p,r*(1.18-i*0.1),Color(GOLD,tint.a*0.13))
 		for i in 3:
-			var a := i*TAU/3+clock*1.6
+			var a := i*TAU/3+clock*1.9
 			draw_arc(p,r,a,a+1.55,20,gold,2.4,true)
 			sparkle(p+Vector2.from_angle(a)*r,size*0.12,gold)
 	draw_texture_rect_region(JEWELS,Rect2(bounds.position+Vector2(0,size*0.055),dims),region,Color(0,0,0,tint.a*0.62))

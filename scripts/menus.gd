@@ -1,15 +1,31 @@
 extends "res://scripts/art.gd"
-## An overlay stack preserves the board under the guide and pause menus.
-const NILE := preload("res://assets/art/nile.png")
+## Slide cards around a common center. Keep the scrim separate so that
+## browsing the gallery or the guide never exposes the underlying board.
 const TITLES := {"pause":"Paused", "settings":"Settings", "restart":"Start over?",
 	"guide":"Power guide", "pairs":"Power pairs", "basics":"How to play", "win":"Level complete"}
-const HEIGHTS := {"pause":865, "settings":780, "restart":448, "guide":1020, "pairs":993, "basics":935, "win":877}
+const HEIGHTS := {"pause":940, "settings":780, "restart":448, "guide":1020, "pairs":993, "basics":935, "win":976}
 
 var game
 var stack: Array[String] = []
 var chapter := 0
+var theme := 0
+var busy := false
+var shade := ColorRect.new()
+var preview := preload("res://scripts/scenery.gd").new()
 var _age := 0.0
 var _frame := 0.0
+var _motion: Tween
+var _chimes := 0
+var _celebrate := false
+var _ratings: Array[int] = []
+
+
+func _ready() -> void:
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shade.color = Color(INK,0)
+	add_child(preview)
+	preview.visible = false
+	preview.set_process(false)
 
 
 func active() -> bool:
@@ -17,47 +33,127 @@ func active() -> bool:
 
 
 func hide_all() -> void:
+	if _motion and _motion.is_running():
+		_motion.kill()
+	busy = false
 	stack.clear()
 	targets.clear()
+	shade.color.a = 0
+	preview.visible = false
+	preview.set_process(false)
 	game.field.set_process(true)
+	game.field.grains.process_mode = PROCESS_MODE_INHERIT
 	queue_redraw()
 
 
-func open(page: String) -> void:
+func resize() -> void:
+	if active() and stack.back() in ["themes","map"]:
+		var gallery: bool = stack.back()=="themes"
+		preview.setup(game.canvas,0 if gallery else chapter+1,theme if gallery else 0,game.profile.reduced)
+
+
+func _pose(t: float, direction: int, outside: bool) -> void:
+	var a := smoothstep(0,0.95,t)
+	var rest := 1.0-t
+	var center := Vector2(360,(game.height+game.top)*0.5)
+	if outside:
+		shade.color.a = a*0.79
+	modulate.a = a
+	if game.profile.reduced:
+		rest = 0
+	var back := rest*rest*(2.65*rest-1.65)
+	scale = Vector2.ONE*(1-0.092*back)
+	var shift := Vector2(0,80) if direction==0 else Vector2(99*direction,12)
+	position = center*(Vector2.ONE-scale)+shift*back
+
+
+func _show_page(celebrate: bool) -> void:
+	_age = 0
+	_chimes = 0
+	_celebrate = celebrate
+	targets.clear()
+	if stack.back()=="map":
+		_ratings.clear()
+		for i in 10:
+			_ratings.append(game.profile.stars(chapter*10+i+1))
+	preview.visible = stack.back() in ["themes","map"]
+	preview.set_process(preview.visible)
+	resize()
+	queue_redraw()
+
+
+func _change(change: Callable, direction := 1, celebrate := false) -> void:
+	var first := not active()
+	busy = true
+	_motion = create_tween()
+	if not first:
+		_motion.tween_method(_pose.bind(-direction,false),1.,0.,0.135)
+		_motion.tween_callback(change)
+		_motion.tween_callback(_show_page.bind(celebrate))
+	else:
+		change.call()
+		_show_page(celebrate)
+		direction = 0
+		_pose(0,0,true)
+	_motion.tween_method(_pose.bind(direction,first),0.,1.,0.41 if celebrate else 0.27)
+	_motion.tween_callback(func(): busy = false)
+
+
+func open(page: String, celebrate := true) -> void:
+	if busy:
+		return
 	if page == "map":
 		chapter = (game.profile.current-1)/10
-	stack.append(page)
+	if page == "themes":
+		var reward := _reward() if active() and stack.back()=="win" else 0
+		theme = reward if reward else game.profile.chosen
+	if page != "win":
+		game.audio.play("open")
 	game.field.cancel_touch()
 	game.field.set_process(false)
-	_age = 0
-	targets.clear()
-	queue_redraw()
+	game.field.grains.process_mode = PROCESS_MODE_DISABLED
+	_change(func(): stack.append(page),1,celebrate and page=="win")
 
 
 func back() -> void:
-	if stack.back() == "win":
-		game.home()
+	if not active() or busy:
 		return
-	stack.pop_back()
-	if not active():
-		hide_all()
-	targets.clear()
-	queue_redraw()
+	if stack.back() == "win":
+		game.travel(game.home,true)
+		return
+	game.audio.play("close")
+	if stack.size()>1:
+		_change(func(): stack.pop_back(),-1)
+		return
+	busy = true
+	_motion = create_tween()
+	_motion.tween_method(_pose.bind(0,true),1.,0.,0.21)
+	_motion.tween_callback(hide_all)
 
 
 func activate(action: String) -> void:
+	if busy or not active():
+		return
 	var profile = game.profile
 	match action:
 		"back": back()
-		"home": game.home()
-		"continue": game.start(profile.current)
-		"next": game.start(game.board.level+1)
-		"again": game.start(game.board.level,true)
-		"watch": game.watch_highlight()
-		"settings", "guide", "restart", "map": open(action)
+		"home": game.travel(game.home,true)
+		"continue": game.travel(game.start.bind(profile.current))
+		"next": game.travel(game.start.bind(game.board.level+1))
+		"again": game.travel(game.start.bind(game.board.level,true))
+		"watch": game.travel(game.watch_highlight,true)
+		"settings", "guide", "restart", "map", "themes": open(action)
 		"basics", "pairs", "powers":
-			stack.pop_back()
-			open("guide" if action=="powers" else action)
+			var page := "guide" if action=="powers" else action
+			var order := ["basics","guide","pairs"]
+			var d := posmod(order.find(page)-order.find(stack.back()),3)
+			_change(func(): stack[-1] = page,1 if d==1 else -1)
+		"equip":
+			if profile.unlocked(theme):
+				game.save_failed = not profile.equip(theme)
+				game.apply_settings()
+				game.audio.play("equip")
+				preview.energy = 1.0
 		"reduced", "haptics", "hints", "volume":
 			if action == "volume":
 				if profile.volume == 0:
@@ -74,21 +170,30 @@ func activate(action: String) -> void:
 			game.flush()
 			if action == "volume":
 				game.audio.play("hint")
-		"prev": chapter = maxi(0,chapter-1)
-		"later": chapter = mini(chapter+1,(profile.current-1)/10)
+		"prev", "later":
+			var d := -1 if action=="prev" else 1
+			if stack.back()=="themes":
+				_change(func(): theme = posmod(theme+d,Styles.NAME.size()),d)
+			else:
+				_change(func(): chapter = clampi(chapter+d,0,(profile.current-1)/10),d)
 		_:
 			if action.begins_with("level_"):
-				game.start(action.trim_prefix("level_").to_int())
+				game.travel(game.start.bind(action.trim_prefix("level_").to_int()))
 	queue_redraw()
 
 
 func _process(delta: float) -> void:
-	if not active() or game.profile.reduced:
+	if not active():
 		return
 	_age += delta
+	if _celebrate and _chimes<game.board.stars() and _age>=0.54+_chimes*0.26:
+		_chimes += 1
+		game.audio.play("star%d" % _chimes)
+	if game.profile.reduced:
+		return
 	clock += delta
 	_frame += delta
-	if _frame > 1.0/30 and (stack.back() in ["win","map","guide","pairs"] or _age < 0.3):
+	if stack.back() in ["win","map","themes","guide","pairs"] and (_age < 1.6 or _frame > 1.0/45):
 		_frame = 0
 		queue_redraw()
 
@@ -101,20 +206,16 @@ func _draw() -> void:
 	if page == "map":
 		_journey()
 		return
+	if page == "themes":
+		_gallery()
+		return
 	var h: float = HEIGHTS[page]
-	var base: float = (game.height + game.top-h)*0.5
-	var veil := 0.84
-	if not game.profile.reduced:
-		veil *= 0.66+0.34*smoothstep(0,0.18,_age)
-	draw_rect(game.canvas,Color("020d1b",veil))
+	var base: float = (game.height+game.top-h)*0.5
 	var frame := Rect2(37,base,646,h)
-	panel(frame,33,Color("10485a"),Color("071c2c"))
-	for x in [61,659]:
-		for y in [base+26,base+h-26]:
-			lozenge(Vector2(x,y),9,10,GOLD)
-			lozenge(Vector2(x,y),5,7,Color("00b9b7"))
-	text_at(TITLES[page],Vector2(360,base+86),48,LIGHT,true,570)
-	separator(Vector2(360,base+143),477)
+	panel(frame,52)
+	text_at(TITLES[page],Vector2(360,base+86),48,PEARL,true,570)
+	if page!="win":
+		separator(Vector2(360,base+143),405,Styles.LIGHT[look])
 	match page:
 		"pause": _pause(base)
 		"settings": _settings(base)
@@ -137,16 +238,16 @@ func _draw() -> void:
 
 func _pause(base: float) -> void:
 	var b = game.board
-	text_at("Level %d   ·   %s" % [b.level,PLACES[(b.level-1)/10%3]],Vector2(360,base+196),34)
-	text_at("Par %d moves   ·   Take as many as you like." % b.par,Vector2(360,base+250),27,MUTED)
+	text_at("Level %d   ·   %s" % [b.level,b.shape_name],Vector2(360,base+195),34)
+	text_at("Three stars in %d moves   ·   Two in %d" % [b.par,(b.par*7+4)/5],Vector2(360,base+247),27,MUTED)
 	var best: Dictionary = game.profile.record(b.level)
-	if best.is_empty():
-		text_at("Your progress saves after each move.",Vector2(360,base+301),26,JADE)
-	else:
-		text_at("Personal best   ·   %d moves   ·   %d points" % [best.moves,best.score],Vector2(360,base+301),26,JADE)
-	for i in 5:
-		button(["back","guide","settings","restart","home"][i],Vector2(360,base+409+93*i),
-			["Resume","Guide","Settings","Restart","Title screen"][i],407,i==0,76)
+	var msg := "Unlimited moves   ·   Saves after every turn"
+	if not best.is_empty():
+		msg = "Best   ·   %d moves   ·   %d points" % [best.moves,best.score]
+	text_at(msg,Vector2(360,base+293),26,JADE)
+	for i in 6:
+		button(["back","guide","themes","settings","restart","home"][i],Vector2(360,base+388+92*i),
+			["Resume","Guide","Themes","Settings","Restart","Title screen"][i],420,i==0,76)
 
 
 func _settings(base: float) -> void:
@@ -169,33 +270,92 @@ func _settings(base: float) -> void:
 	button("back",Vector2(360,base+693),"Done",308,true)
 
 
+func _reward() -> int:
+	var profile = game.profile
+	for i in range(1,Styles.NAME.size()):
+		var cost: int = profile.COSTS[i]
+		if profile.total_stars>=cost and profile.total_stars-profile.earned<cost:
+			return i
+	return 0
+
+
 func _win(base: float) -> void:
 	var b = game.board
-	var best: Dictionary = game.profile.record(b.level)
-	var v := Vector2(360,base+251)
-	for k in 22:
-		var phase := fmod(clock*0.48+k*0.31,1)
-		var p := Vector2.from_angle(k*2.4)*Vector2(200,72)*(0.52+phase)
-		sparkle(v+p,sin(PI*phase)*8,Color(GOLD,sin(PI*phase)))
-	for i in [-1,1]:
-		jewel(v+Vector2(i*88,0),1,55)
-	jewel(v,2,127+sin(clock*2.6)*3)
-	var msg := "Level %d   ·   %d moves" % [b.level,b.moves]
-	if b.moves <= b.par:
-		msg += "   ·   Par met"
-	text_at(msg,Vector2(360,base+368),31,JADE)
-	text_at("%d points" % b.score,Vector2(360,base+430),42,LIGHT,true,530)
-	text_at("Best cascade   ×%d" % b.best_chain,Vector2(360,base+485),27,PEARL)
-	if not best.is_empty() and best.moves < b.moves:
-		text_at("Fewest moves   %d" % best.moves,Vector2(360,base+530),25,MUTED)
-	elif game.save_failed:
-		text_at("Could not save to storage",Vector2(360,base+530),25,GOLD)
-	button("next",Vector2(360,base+614),"Level %d" % (b.level+1),516,true,94,37)
+	var profile = game.profile
+	var rating: int = b.stars()
+	var animate: bool = _celebrate and not profile.reduced
+	for i in 3:
+		var offset := i-1
+		var p := Vector2(360+offset*148,base+219+abs(offset)*32)
+		var diameter := 161.0 if i==1 else 131.0
+		var t := _age-0.54-i*0.26 if animate else 3.0
+		if i>=rating or t<0:
+			star(p,diameter,0,Color("859ab164"))
+		if i>=rating:
+			continue
+		var rise := smoothstep(-0.36,0,t)
+		var bounce := 1.0+sin(maxf(t,0)*21)*0.25*exp(-maxf(t,0)*8.0)
+		var center := p+Vector2(offset*-46,104)*(1.0-rise)
+		var light := clampf(1-absf(t)*2,0,1)
+		for k in 7:
+			draw_circle(center,(diameter*.38+k*9)*rise,Color(GOLD,0.013+0.042*light))
+		star(center,diameter*rise*bounce,roundi(rise*32))
+		if t>0 and t<0.56:
+			var burst := sqrt(t/0.56)
+			for k in 13:
+				var v := Vector2.from_angle(k*2.4)*(95+39*sin(k*14.0))
+				sparkle(p+v*burst,11*(1-burst),Color(LIGHT,1-burst))
+		if t>0:
+			var shine := sin(clock*2.7+i*2.0)
+			sparkle(p+Vector2(32,-28),6+shine*4,Color(PEARL,.72+.26*shine))
+	var delta := "+%d   ·   " % profile.earned if profile.earned>0 else ""
+	text_at("%s%d %s collected" % [delta,profile.total_stars,"star" if profile.total_stars==1 else "stars"],Vector2(360,base+355),32,LIGHT)
+	text_at("Level %d   ·   %d moves   ·   Par %d" % [b.level,b.moves,b.par],Vector2(360,base+414),30,PEARL)
+	text_at("%d points   ·   Best cascade  ×%d" % [b.score,b.best_chain],Vector2(360,base+460),26,MUTED)
+	if game.save_failed:
+		text_at("Could not save to storage",Vector2(360,base+500),23,GOLD)
+	var reward := _reward()
+	var label := "Unlocked   ·   %s" % Styles.NAME[reward] if reward and reward!=profile.chosen else "Themes"
+	button("themes",Vector2(360,base+558),label,514,false,76,30)
+	button("next",Vector2(360,base+670),"Level %d" % (b.level+1),518,true,97,38)
 	if not game.highlight.is_empty():
-		var label := "Watch cascade  ×%d" % game.highlight.depth if game.highlight.depth > 1 else "Watch best move"
-		button("watch",Vector2(360,base+715),label,516,false,77,29)
-	button("map",Vector2(225,base+806),"Journey",249,false,72,27)
-	button("again",Vector2(495,base+806),"Play again",249,false,72,26)
+		var replay := "Watch cascade  ×%d" % game.highlight.depth if game.highlight.depth > 1 else "Watch best move"
+		button("watch",Vector2(360,base+781),replay,516,false,77,29)
+	button("map",Vector2(225,base+878),"Journey",249,false,76,27)
+	button("again",Vector2(495,base+878),"Play again",249,false,76,27)
+
+
+func _gallery() -> void:
+	var profile = game.profile
+	var top: float = game.top
+	var bottom: float = game.height
+	var y := bottom-382
+	var light: Color = Styles.LIGHT[theme]
+	var r: Rect2 = game.canvas
+	grad(Rect2(r.position.x,0,r.size.x,top+256),Color(INK,.93),Color(INK,0))
+	grad(Rect2(r.position.x,y-238,r.size.x,470),Color(INK,0),INK)
+	draw_rect(Rect2(r.position.x,y+232,r.size.x,r.end.y-y-232),INK)
+	text_at("Themes",Vector2(360,top+76),47,PEARL,true,330,4)
+	star_balance("",Vector2(105,top+75),profile.total_stars)
+	icon_button("back",Vector2(639,top+75),"close",37)
+	for j in 3:
+		var p := Vector2(360+(j-1)*99,y-83+abs(j-1)*19+sin(clock*2.5+j)*6)
+		disc(p,56 if j==1 else 43,Styles.STONE[theme],light)
+		jewel(p,[1,52,3][j],97 if j==1 else 77)
+	text_at(Styles.NAME[theme],Vector2(360,y+44),47,light,true,446,3)
+	text_at(Styles.NOTE[theme],Vector2(360,y+112),29,PEARL,false,576,3)
+	icon_button("prev",Vector2(92,y+43),"prev")
+	icon_button("later",Vector2(628,y+43),"next")
+	for i in Styles.NAME.size():
+		draw_circle(Vector2(360+(i-3)*29,y+173),6 if i==theme else 4,light if i==theme else Color(MUTED,.5),true,-1,true)
+	if theme==profile.chosen:
+		glyph(Vector2(276,y+248),"check",16,light)
+		text_at("In use",Vector2(386,y+248),31,light)
+	elif profile.unlocked(theme):
+		button("equip",Vector2(360,y+248),"Use theme",385,true)
+	else:
+		text_at("Unlocks at %d stars" % profile.COSTS[theme],Vector2(360,y+248),32,LIGHT)
+	text_at("Stars unlock themes permanently.",Vector2(360,y+329),25,MUTED)
 
 
 func _guide(base: float) -> void:
@@ -245,7 +405,7 @@ func _basics(base: float) -> void:
 		["Goals","Finish all the goals above the board to move on.","Match on or next to sand to remove a golden layer."],
 		["Powers","Powers still match their original color.","Swipe a prism to pick a color. Tap for the most common."],
 		["Cascades","When new jewels fall into a match, that's a cascade.","Each wave increases your score multiplier."],
-		["Your pace","Moves are unlimited. Par is an optional target.","Hints and undo are free. Play as long as you like."],
+		["Stars","Finish for a star. Meet par for all three.","Use fewer moves to earn missing stars. Play is unlimited."],
 	]
 	for i in lines.size():
 		var y := base+191+122*i
@@ -258,16 +418,16 @@ func _basics(base: float) -> void:
 
 
 func _journey() -> void:
-	var width: float = maxf(game.canvas.size.x,game.canvas.size.y*0.5625)
 	var height: float = game.height-game.top
 	var top: float = game.top
-	draw_texture_rect(NILE,Rect2(360-width/2,(game.canvas.size.y-width*1.777)*0.5,width,width*1.777),false)
-	draw_rect(game.canvas,Color(INK,0.63))
+	draw_rect(game.canvas,Color(INK,0.54))
+	grad(Rect2(game.canvas.position.x,0,game.canvas.size.x,top+257),Color(INK,.82),Color(INK,0))
+	star_balance("",Vector2(105,top+75),game.profile.total_stars)
 	text_at("Journey",Vector2(360,top+74),53,LIGHT,true,445,6)
 	icon_button("back",Vector2(639,top+75),"close",37)
 	var nameplate := Vector2(360,top+183)
 	panel(Rect2(nameplate-Vector2(202,43),Vector2(404,86)),18)
-	text_at(PLACES[chapter%3],nameplate,34,LIGHT,true)
+	text_at("Levels %d – %d" % [chapter*10+1,chapter*10+10],nameplate,33,Styles.LIGHT[look])
 	icon_button("prev",Vector2(92,nameplate.y),"prev",37,chapter>0)
 	icon_button("later",Vector2(628,nameplate.y),"next",37,chapter<(game.profile.current-1)/10)
 	var points := PackedVector2Array()
@@ -278,14 +438,23 @@ func _journey() -> void:
 	for i in 9:
 		var a := points[i]
 		var b := points[i+1]
-		draw_line(a,b,INK,13,true)
-		draw_line(a,b,TRIM,4,true)
+		var v := Vector2(0,(b.y-a.y)*0.56)
+		var segment := PackedVector2Array()
+		for j in 15:
+			segment.append(a.bezier_interpolate(a+v,b-v,b,j/14.0))
+		var lit: bool = chapter*10+i+1 < game.profile.current
+		draw_polyline(segment,Color(INK,.66),10,true)
+		draw_polyline(segment,GOLD if lit else Color(MUTED,.55),3.5,true)
+		if lit:
+			sparkle(a.bezier_interpolate(a+v,b-v,b,fposmod(clock*.52,1)),7,LIGHT)
 	for i in 10:
 		var level := chapter*10+i+1
 		var focus: bool = game.profile.current == level
 		var unlocked: bool = game.profile.current >= level
 		var complete := unlocked and not focus
 		var p := points[i]
+		if not game.profile.reduced:
+			p.y += 41*(1-smoothstep(0,0.32,_age-i*0.026))
 		var action := "level_%d" % level
 		if focus:
 			draw_circle(p,58+sin(clock*4)*3,Color(GOLD,0.68),false,3,true)
@@ -294,8 +463,5 @@ func _journey() -> void:
 		disc(p,40 if pressed==action else 46,Color("116e72") if complete else (GOLD if focus else INK),LIGHT if unlocked else Color("547582"))
 		text_at(str(level),p,36,INK if focus else (PEARL if unlocked else MUTED),false,76)
 		if complete:
-			var record: Dictionary = game.profile.record(level)
-			if not record.is_empty():
-				var pos := p+Vector2(-133 if p.x>360 else 133,0)
-				text_at("%d moves" % record.moves,pos,26,JADE,false,142,6)
+			count_stars(p+Vector2(0,41),28,_ratings[i])
 	button("continue",Vector2(360,top+height-92),"Level %d" % game.profile.current,386,true,87)

@@ -1,6 +1,6 @@
 # Sands of Ra art direction
 
-All five original PNGs were generated with the built-in ImageGen tool. The game uses atlas regions for the six jewels and the three vistas. Artwork prompts follow.
+The built-in ImageGen tool produced the jewels, painted scenes and app icon. The [Nightfall update](#nightfall-update) uses seven portrait scenes and a custom winged sun drawn in Godot. The first title and landscape images remain here as source art and are excluded from the APK. [Blender](../tools/render_star.py) renders the spinning reward star.
 
 ## assets/art/jewels.png
 
@@ -31,3 +31,23 @@ Top third: Nile at dawn, a distant flock of ibises above beautiful ancient golde
 Middle third: the moonlit temple of Philae, starry royal blue and violet night sky with a silver crescent moon, colossal torchlit ancient Egyptian stone temple gateways, two obelisks and palm trees, navy silhouetted palms at bottom.
 Bottom third: inside a lush Egyptian sanctuary at golden hour, ornate turquoise and gold painted papyrus stone columns and hanging vines on sides framing a monumental seated golden Egyptian statue on LEFT, a pool with blooming pink lotuses, teal shadows and sunbeams from top right.
 No words, no letters, no modern elements, no UI. Exactly 3 stacked wide backgrounds fill entire image.
+
+## Nightfall update
+
+The new full-screen backgrounds were generated with the built-in ImageGen tool. The two triptychs are sampled as six separate scenes. Godot adds atmosphere, glints, falling sand and transitions at runtime.
+
+### assets/art/dusk.png
+
+Use case: stylized-concept. Full bleed background atlas for a very contemporary Egyptian art game. A wide landscape sheet with 3 SEPARATE TALL VERTICAL phone wallpaper illustrations, as three perfectly equal-width adjoining panels side by side sharing the same height. Each occupies exactly one third of the full width, no spacing or border at all. No words or UI. Each panel is a completely distinct dramatic scene and color scheme.
+Modern, cinematic Egyptian travel posters rendered in sublime layered color fields, strong and simple graphic shapes, beautifully controlled subtle airbrushed gradients, pools of reflected light, deep dark silhouettes, quiet glowing atmosphere and tiny stars. Understated, exquisitely composed, expansive, dreamlike. No pixel art, no outlines, no thick brushstrokes, no 3D. Deep shadow in foreground at bottom. Frame the scenes with dramatic silhouettes on the sides. Each scene has a breathtaking bright focal point around the upper third, quieter in the middle as I will later overlay game pieces on this.
+LEFT THIRD: The iconic golden pyramids rising from the dunes of Giza against a flaming coral orange sunset, sun at upper left, dark blue desert shadows at bottom and a single tiny camel caravan silhouetted on a dune. MIDDLE THIRD: a luminous pale turquoise crescent moon in a lapis starry sky over an otherworldly indigo temple on a river island at midnight with soft warm lit windows and obelisks, silver reflection on the blue Nile at bottom, silhouettes of palms. RIGHT THIRD: sunrise amidst a lush turquoise and emerald oasis, a pair of Egyptian falcon statues stand sentinel emerging from mist with papyrus reeds and floating pink lotus flowers in the foreground, sun rays pierce treetops. All panels must be the same width.
+
+### assets/art/mirage.png
+
+Use case: stylized-concept. Full bleed background atlas for a very contemporary Egyptian art game. A wide landscape sheet with 3 SEPARATE TALL VERTICAL phone wallpaper illustrations, as three perfectly equal-width adjoining panels side by side sharing the same height. Each occupies exactly one third of the full width, no spacing or border at all. No words or UI. Each panel is a completely distinct dramatic scene and color scheme.
+Modern, cinematic Egyptian travel posters rendered in sublime layered color fields, strong and simple graphic shapes, beautifully controlled subtle airbrushed gradients, pools of reflected light, deep dark silhouettes, quiet glowing atmosphere and tiny stars. Understated, exquisitely composed, expansive, dreamlike. No pixel art, no outlines, no thick brushstrokes, no 3D. Deep shadow in foreground at bottom. Frame the scenes with dramatic silhouettes on the sides. Each scene has a breathtaking bright focal point around the upper third, quieter in the middle as I will later overlay game pieces on this.
+LEFT THIRD: golden shafts of light through tall monumental carved columns inside a dark sanctuary of burnished amber and deep umber with a colossal face of Ramses in profile beside a hanging lamp. MIDDLE THIRD: the monumental head of a black stone Egyptian jackal statue in silhouette, amber eyes, against a huge rose gold solar eclipse in a softly radiating violet and plum nebula starry sky with layers of purple mist, mountains and a winding river of sparkling stars. RIGHT THIRD: sunrise over a brilliant aqua and pale cyan lagoon with a single graceful Egyptian wooden ship and triangular white sail, sunlit white cliffs and palm trees, swimming fish in a dark ink turquoise underwater foreground. All panels must be the same width.
+
+### assets/art/horizon.png
+
+Use case: stylized-concept. Create a tall 9:16 premium phone game wallpaper, full bleed, no text or UI. Sublime ancient Egyptian nightfall on the Nile. Modern cinematic travel-poster illustration in layered color fields with very clean shapes, exquisite gradients of rich ink navy, sapphire blue, luminous apricot and gold, tiny stars and fine grain. In the distance striking iconic triangular pyramids with neon gold rim light rising over dark hilly desert dunes against a large glowing golden sun setting behind them just BELOW the midpoint. Small ancient Egyptian river boat with a graceful curved triangular sail in silhouette catching a sparkling golden path across a glassy river at the lower third. Majestic silhouettes of dark teal date palms and papyrus reeds and glowing little fireflies only at bottom edges. At the top a few tiny stars, delicate moon and sweeping trail of the milky way in otherwise dark indigo, large quiet area of dark blue clear sky for the upper 40 percent as negative space for my title later. Atmospheric, tasteful, sophisticated, transporting, surreal light, cinematic. No words, symbols, frames, logos or lettering.

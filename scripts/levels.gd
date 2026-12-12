@@ -1,60 +1,377 @@
 extends RefCounted
-## Each silhouette is a set of rows of playable cells. Gaps cut matches and
-## swaps. Gravity and rays cross gaps, so every square can receive new tiles.
+## Version two. Every puzzle has a silhouette, from broad wings and wide
+## bases for line building to narrow corridors that favor seeking powers.
+## Gaps interrupt swaps and matches. Gravity and rays cross them.
 
-const SHAPES := [
-	# Garden, cartouche, stepped pyramid, temple, lotus
-	["#######", "#######", "#######", "#######", "#######", "#######", "#######"],
-	[".######.", "########", "########", "########", "########", "########", "########", ".######."],
-	["..###..", "..###..", ".#####.", ".#####.", "#######", "#######", "#######"],
-	["########", "########", "##.##.##", "##.##.##", "##.##.##", "########", "########", "########"],
-	["..####..", "########", "########", "########", ".######.", "..####..", ".######.", "########"],
-	# Hourglass, star, scarab, vase, sun disk
-	["########", "########", ".######.", "..####..", "..####..", ".######.", "########", "########"],
-	["..####..", "..####..", "########", "########", "########", "########", "..####..", "..####.."],
-	[".##..##.", "########", "########", ".######.", "########", "########", "########", ".######.", "..####.."],
-	[".#####.", "..###..", ".#####.", "#######", "#######", "#######", ".#####.", ".#####."],
-	["..####..", ".######.", "########", "########", "########", "########", ".######.", "..####.."],
-	# Ankh, falcon, barque, twin gates, pool
-	["..####..", ".######.", ".##..##.", ".######.", "########", "########", "..####..", "..####..", "..####.."],
-	["...##...", "########", "########", "###..###", ".######.", "..####..", "..####..", ".######."],
-	["##....##", "###..###", "########", "########", "########", "########", ".######."],
-	["###..###", "###..###", "########", "########", "###..###", "########", "########", "###..###", "###..###"],
-	[".######.", "########", "########", "###..###", "###..###", "########", "########", ".######."],
-	# Crown, river, sycamore, gateway, hall
-	["##.##.##", "##.##.##", "########", "########", ".######.", ".######.", "########", "########"],
-	["######..", "######..", "########", "..######", "..######", "########", "######..", "######.."],
-	[".#####.", "#######", "#######", "#######", ".#####.", "..###..", "..###..", ".#####.", "#######"],
-	["..####..", ".######.", "########", "########", "########", "###..###", "###..###", "###..###"],
-	["########", "########", "########", "########", "########", "########", "########", "########", "########"],
-]
+const SHAPES := {
+	"Winged Scarab": [
+		"##.###.##",
+		"##.###.##",
+		"###.#.###",
+		"#########",
+		".#######.",
+		"..#####..",
+		"..##.##..",
+		"...###...",
+	],
+	"Ankh": [
+		"...###...",
+		"..#####..",
+		".##...##.",
+		".##...##.",
+		"..#####..",
+		"#########",
+		"#########",
+		"...###...",
+		"...###...",
+		"...###...",
+	],
+	"Great Pyramid": [
+		"...###...",
+		"...###...",
+		"..#####..",
+		"..#####..",
+		".#######.",
+		".#######.",
+		"#########",
+		"#########",
+	],
+	"Crescent Moon": [
+		"...######",
+		"..#####..",
+		".####....",
+		"####.....",
+		"####.....",
+		"####.....",
+		"####.....",
+		".####....",
+		"..#####..",
+		"...######",
+	],
+	"Bastet": [
+		"##.....##",
+		"###...###",
+		"#########",
+		"#########",
+		".#######.",
+		".#######.",
+		"..#####..",
+		"...###...",
+	],
+	"Eye of Horus": [
+		"..#####..",
+		".#######.",
+		"###.#.###",
+		"##.###.##",
+		"###.#.###",
+		".#######.",
+		"..#####..",
+		"..##.##..",
+		".###.####",
+		"###...###",
+	],
+	"Lotus": [
+		"....#....",
+		"#..###..#",
+		"##.###.##",
+		"#########",
+		".#######.",
+		"..#####..",
+		"...###...",
+		".#######.",
+		"#########",
+	],
+	"Twin Obelisks": [
+		".#.....#.",
+		"###...###",
+		"###...###",
+		"###...###",
+		"###...###",
+		"###...###",
+		"####.####",
+		"#########",
+		"#########",
+	],
+	"Hourglass": [
+		"#########",
+		"#########",
+		".#######.",
+		"..#####..",
+		"...###...",
+		"..#####..",
+		".#######.",
+		"#########",
+		"#########",
+	],
+	"Sphinx": [
+		".####....",
+		"######...",
+		"#####....",
+		".###.....",
+		".#######.",
+		".########",
+		"..#######",
+		"#########",
+		"####..###",
+	],
+	"Sun Falcon": [
+		"....###..",
+		"...#####.",
+		"...###...",
+		"#########",
+		"#########",
+		"###.#.###",
+		"##.###.##",
+		"...###...",
+		"..#####..",
+	],
+	"Temple Gate": [
+		"..#####..",
+		".#######.",
+		"#########",
+		"#########",
+		"###...###",
+		"###...###",
+		"###...###",
+		"###...###",
+		"###...###",
+	],
+	"Royal Throne": [
+		"###......",
+		"###......",
+		"###......",
+		"###...###",
+		"#########",
+		"#########",
+		"#########",
+		"###...###",
+		"###...###",
+	],
+	"Nile Bend": [
+		"######...",
+		"#######..",
+		".#######.",
+		"...######",
+		"....#####",
+		"...######",
+		".#######.",
+		"#######..",
+		"#####....",
+	],
+	"Cobra": [
+		"..#####..",
+		".#######.",
+		".#######.",
+		"..#####..",
+		"...###...",
+		"...###...",
+		"...###.##",
+		".########",
+		"########.",
+		"#######..",
+	],
+	"Solar Barge": [
+		"....##...",
+		"...###...",
+		"..####...",
+		".#####...",
+		"....##...",
+		"##..##.##",
+		"#########",
+		".#######.",
+		"..#####..",
+	],
+	"Djed Pillar": [
+		"#########",
+		"..#####..",
+		"#########",
+		"..#####..",
+		"#########",
+		"...###...",
+		"...###...",
+		"...###...",
+		"..#####..",
+		".#######.",
+	],
+	"Chalice": [
+		"#########",
+		"#########",
+		".#######.",
+		".#######.",
+		"..#####..",
+		"...###...",
+		"...###...",
+		"...###...",
+		".#######.",
+	],
+	"Triple Crown": [
+		"....#....",
+		"#..###..#",
+		"##.###.##",
+		"##.###.##",
+		"#########",
+		"#########",
+		".#######.",
+		".#######.",
+	],
+	"Shepherd’s Crook": [
+		"..#####..",
+		".#######.",
+		"###...###",
+		"###...###",
+		"###...###",
+		"......###",
+		"......###",
+		"......###",
+		".....####",
+		"....#####",
+	],
+	"Desert Star": [
+		"....#....",
+		"...###...",
+		"...###...",
+		"#########",
+		".#######.",
+		"..#####..",
+		".#######.",
+		".###.###.",
+		"###...###",
+	],
+	"Date Palm": [
+		"..#####..",
+		".#######.",
+		"#########",
+		"##.###.##",
+		"#..###..#",
+		"...###...",
+		"...###...",
+		"...###...",
+		".#######.",
+		"#########",
+	],
+	"Amphora": [
+		"..#####..",
+		"...###...",
+		".#######.",
+		"##.###.##",
+		"#########",
+		".#######.",
+		".#######.",
+		"..#####..",
+		"...###...",
+		"..#####..",
+	],
+	"Scales of Ma’at": [
+		"...###...",
+		"#########",
+		"#..###..#",
+		"#..###..#",
+		"##.###.##",
+		"#########",
+		"...###...",
+		"..#####..",
+		".#######.",
+	],
+	"Sacred Ibis": [
+		"....####.",
+		"..#######",
+		".###..###",
+		".....####",
+		"...#####.",
+		".######..",
+		"######...",
+		"..###....",
+		"..###....",
+		".#####...",
+	],
+	"Jackal": [
+		"..##..##.",
+		"..##..##.",
+		"..######.",
+		".#######.",
+		"########.",
+		"#####.##.",
+		".....###.",
+		"....####.",
+		"....#####",
+	],
+	"River Crocodile": [
+		".##..##..",
+		".##..##..",
+		"#######..",
+		"#########",
+		"#########",
+		".######..",
+		".##..##..",
+		".##..##..",
+	],
+	"Ram’s Horns": [
+		".##...##.",
+		"####.####",
+		"##.###.##",
+		"##.###.##",
+		"#########",
+		".#######.",
+		"...###...",
+		"...###...",
+		"...###...",
+	],
+	"Sun Ring": [
+		"..#####..",
+		".#######.",
+		"#########",
+		"###...###",
+		"###...###",
+		"###...###",
+		"#########",
+		".#######.",
+		"..#####..",
+	],
+	"Desert Rose": [
+		"...###...",
+		"##.###.##",
+		"#########",
+		".#######.",
+		"..#####..",
+		".#######.",
+		"#########",
+		"##.###.##",
+		"...###...",
+	],
+}
 
-# Shape index, colors, optional par, goals [kind, amount, optional color],
-# powers to introduce near the center. The first ten boards introduce the
-# activities singly, then combine them. No move counter ever ends play.
+# Colors, three-star target, goals [kind, amount, optional color], gifts.
+# The introduction teaches each activity and keeps combo opportunities high.
 const OPENING := [
-	[0, 4, 8, [["collect", 12, 0]], []],
-	[1, 4, 9, [["fire", 1], ["clear", 60]], [2]],
-	[2, 4, 10, [["sand", 6]], [4]],
-	[9, 5, 12, [["make", 2], ["collect", 14, 1]], []],
-	[4, 5, 12, [["fire", 4], ["collect", 16, 2]], [1, 3]],
-	[3, 4, 12, [["cascade", 5], ["clear", 65]], []],
-	[8, 5, 14, [["collect", 12, 3], ["collect", 12, 4]], [5]],
-	[7, 5, 15, [["score", 2200], ["sand", 10]], [4]],
-	[6, 5, 15, [["make", 3], ["fire", 3]], []],
-	[10, 5, 18, [["collect", 16, 2], ["sand", 14], ["clear", 100]], [4, 3]],
+	[4, 7, [["collect", 12, 0]], []],
+	[4, 9, [["fire", 1], ["clear", 60]], [2]],
+	[4, 9, [["sand", 8]], [4]],
+	[4, 10, [["make", 3], ["collect", 18, 1]], []],
+	[5, 11, [["fire", 5], ["collect", 20, 2]], [1, 3]],
+	[4, 12, [["cascade", 5], ["clear", 65]], []],
+	[5, 13, [["collect", 12, 3], ["collect", 12, 4]], [5]],
+	[4, 12, [["score", 2500], ["sand", 12]], [4]],
+	[5, 12, [["make", 3], ["fire", 3]], []],
+	[5, 14, [["collect", 16, 2], ["sand", 14], ["clear", 100]], [4, 3]],
 ]
 
 const TASKS := ["collect", "sand", "clear", "make", "fire", "cascade", "score"]
 
 
+static func shape_for(n: int) -> String:
+	# Every cycle visits every silhouette once. Rotate the five families of
+	# six within themselves after each cycle, keeping repeats 25+ boards apart.
+	var index := (n - 1) % SHAPES.size()
+	var cycle := (n - 1) / SHAPES.size()
+	var offset := (cycle % 6) * (1 if index / 6 % 2 == 0 else 5)
+	return SHAPES.keys()[index - index % 6 + (index + offset) % 6]
+
+
 static func prepare(board, rng: RandomNumberGenerator) -> Array:
-	var setup: Array = OPENING[board.level - 1] if board.level <= OPENING.size() else _journey(board.level, rng)
-	var rows: Array = SHAPES[setup[0]]
+	board.shape_name = shape_for(board.level)
+	var rows: Array = SHAPES[board.shape_name]
 	board.w = rows[0].length()
 	board.h = rows.size()
-	board.colors = setup[1]
-	board.par = setup[2]
 	board.cells.clear()
 	board.sand.clear()
 	board.goals.clear()
@@ -62,53 +379,81 @@ static func prepare(board, rng: RandomNumberGenerator) -> Array:
 		for x in board.w:
 			board.cells.append(-1 if row[x] == "#" else -2)
 			board.sand.append(0)
-	for task in setup[3]:
+	var setup: Array = OPENING[board.level - 1] if board.level <= OPENING.size() else _journey(board, rng)
+	board.colors = setup[0]
+	board.par = setup[1]
+	for task in setup[2]:
 		board.goals.append({"kind": task[0], "need": task[1], "done": 0, "color": task[2] if task.size() == 3 else -1})
 		if task[0] == "sand":
 			_place_sand(board, rng, task[1])
-	return setup[4]
+	return setup[3]
 
 
-static func _journey(n: int, rng: RandomNumberGenerator) -> Array:
-	# Alternate expansive, easy cascade boards with denser goal puzzles.
-	# Difficulty plateaus. Every tenth level is a festival of paired powers.
+static func _lanes(board) -> int:
+	# Count all potential triples and squares before colors are dealt.
+	# A wide, hollow mask can have fewer routes than a compact one.
+	var count := 0
+	var w: int = board.w
+	var cells: Array = board.cells
+	for i in cells.size():
+		if cells[i] == -2:
+			continue
+		if i % w + 2 < w and cells[i + 1] != -2 and cells[i + 2] != -2:
+			count += 1
+		if i + 2 * w < cells.size() and cells[i + w] != -2 and cells[i + 2 * w] != -2:
+			count += 1
+		if i % w + 1 < w and i + w < cells.size() and cells[i + 1] != -2 and cells[i + w] != -2 and cells[i + w + 1] != -2:
+			count += 1
+	return count
+
+
+static func _journey(board, rng: RandomNumberGenerator) -> Array:
+	var n: int = board.level
 	var phase := n % 10
+	var ramp := clampf((n - 10) / 120.0, 0.0, 1.0)
+	var rest := phase in [1, 6]
 	var festival := phase == 0
-	var easy := phase in [1, 6]
-	var shape := rng.randi_range(0, SHAPES.size() - 1)
+	var lanes := _lanes(board)
+	var tight := lanes < 78
 	var colors := 5
-	if easy or phase == 8:
+	if rest or (tight and n < 32) or (phase == 8 and n < 90):
 		colors = 4
-	elif n >= 15 and phase in [5, 9]:
+	elif n >= 40 and lanes >= 85 and (phase == 9 or (phase == 5 and n >= 75)):
 		colors = 6
-		shape = [1, 7, 9, 13, 14, 19][rng.randi_range(0, 5)]
 	var gifts := []
 	if festival:
 		gifts = [rng.randi_range(1, 5), rng.randi_range(1, 5)]
-	elif rng.randf() < 0.3:
+	elif rng.randf() < (0.45 if rest else 0.25):
 		gifts = [rng.randi_range(1, 5)]
+	elif colors == 6:
+		gifts = [4]
 
-	var count := 3 if festival or phase in [4, 8, 9] else 2
-	if easy and rng.randf() < 0.5:
-		count = 1
+	var count := 3 if festival or phase == 9 or (n >= 32 and phase in [4, 8]) or (n >= 80 and not rest) else 2
 	var options := TASKS.duplicate()
 	var palette := range(colors)
 	var tasks := []
-	var par := 11 if easy else 15
-	var scale := 1.0
-	if colors == 4:
-		scale = 1.25
-	if colors == 6:
-		scale = 0.78
-	if festival:
-		scale *= 1.25
-	if n < 25 or easy:
-		scale *= 0.8
+	var turns := 9.0 + ramp * 11.0
+	if rest:
+		turns *= 0.72
+	elif phase in [5, 9]:
+		turns *= 1.08
+	var par := roundi(turns + 3.0 - ramp * 6.0) + (2 if rest else 0)
+	# More colors and fewer free lanes slow creation. Scale the work per
+	# goal to keep each activity on a similar curve across the silhouettes.
+	var pace: float = [1.52, 1.0, 0.68][colors - 4]
+	if tight:
+		pace *= 0.86
+	var workload := turns * pace + (3.0 if festival else 0.0)
 	for i in count:
 		var kind: String = options.pop_at(rng.randi_range(0, options.size() - 1))
-		# Complementary goals, including paired colors without duplicates.
-		if kind == "collect" and palette.size() == colors:
+		if kind == "collect" and palette.size() == colors and colors < 6:
 			options.append("collect")
+		# A six-color board already rewards finding rarer patterns. Avoid
+		# stacking multiple objectives that depend on those same patterns.
+		if colors == 6 and kind in ["fire", "make", "cascade"]:
+			options.erase("fire")
+			options.erase("make")
+			options.erase("cascade")
 		if kind == "score":
 			options.erase("clear")
 		elif kind == "clear":
@@ -116,44 +461,43 @@ static func _journey(n: int, rng: RandomNumberGenerator) -> Array:
 		var task := [kind, 0]
 		match kind:
 			"collect":
-				task[1] = roundi(rng.randi_range(20, 28) * scale)
+				task[1] = roundi(rng.randf_range(1.45, 1.95) * workload)
 				task.append(palette.pop_at(rng.randi_range(0, palette.size() - 1)))
 			"clear":
-				task[1] = 5 * roundi(rng.randi_range(22, 29) * scale)
+				task[1] = 5 * roundi(rng.randf_range(1.30, 1.65) * workload)
 			"score":
-				task[1] = 100 * roundi(rng.randi_range(32, 44) * scale)
+				task[1] = 100 * roundi(rng.randf_range(2.0, 2.6) * workload)
 			"fire", "make":
-				task[1] = roundi(rng.randi_range(4, 6) * scale)
-				if colors == 6:
-					task[1] = mini(task[1], 3)
-				par += 1
+				var limit := 3 if colors == 6 else (6 if colors == 5 else 10)
+				task[1] = clampi(roundi(rng.randf_range(0.26, 0.38) * workload), 2, limit)
+				if kind == "fire" and not gifts.is_empty():
+					task[1] += 1
 			"cascade":
-				task[1] = roundi(rng.randi_range(6, 9) * scale)
-				par += 1
+				task[1] = roundi(rng.randf_range(0.34, 0.48) * workload)
+				if colors == 6:
+					task[1] = mini(task[1], 5)
 			"sand":
-				task[1] = roundi(rng.randi_range(12, 18) * scale)
+				task[1] = roundi(rng.randf_range(0.90, 1.28) * workload)
 		tasks.append(task)
-	return [shape, colors, par, tasks, gifts]
+	return [colors, par, tasks, gifts]
 
 
 static func _place_sand(board, rng: RandomNumberGenerator, layers: int) -> void:
-	# Mirror pairs across the board. No sand on nonexistent cells.
-	var pairs := []
-	var centers := []
+	# Favor the interior, leaving a narrow tip free if it can only be hit
+	# from a single direction. Every mark can be cleared from a neighbor.
+	var sites := []
 	for i in board.cells.size():
 		if board.cells[i] == -2:
 			continue
-		var offset: int = board.w - 1 - 2 * (i % board.w)
-		if offset > 0 and board.cells[i + offset] != -2:
-			pairs.append([i, i + offset])
-		elif offset == 0:
-			centers.append(i)
-	while layers >= 2 and not pairs.is_empty():
-		var pair: Array = pairs.pop_at(rng.randi_range(0, pairs.size() - 1))
-		var depth := 2 if layers >= 4 and board.level >= 8 and rng.randf() < 0.4 else 1
-		for i in pair:
-			board.sand[i] = depth
-		layers -= 2 * depth
-	if layers > 0:
-		var i: int = centers[rng.randi_range(0, centers.size() - 1)] if not centers.is_empty() else pairs[0][0]
-		board.sand[i] = 1
+		var x: int = i % board.w
+		var neighbors := 0
+		for j in [i - board.w, i + board.w, i - 1 if x > 0 else -1, i + 1 if x + 1 < board.w else -1]:
+			if j >= 0 and j < board.cells.size() and board.cells[j] != -2:
+				neighbors += 1
+		if neighbors >= (2 if board.level < 10 else 3):
+			sites.append(i)
+	while layers > 0:
+		var i: int = sites.pop_at(rng.randi_range(0, sites.size() - 1))
+		var depth := 2 if layers > sites.size() + 1 or (layers >= 2 and board.level >= 8 and rng.randf() < 0.35) else 1
+		board.sand[i] = depth
+		layers -= depth

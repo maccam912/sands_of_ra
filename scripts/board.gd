@@ -7,13 +7,18 @@ extends RefCounted
 ## inspect visible tiles only and never draw from the refill generator.
 
 const Levels := preload("res://scripts/levels.gd")
+const LegacyLevels := preload("res://scripts/legacy_levels.gd")
+const VERSION := 2
 const HOLE := -2
 const EMPTY := -1
 enum { NONE, ROW, COLUMN, BURST, SEEKER, SUN }
-const OPENING_MOVE := [31, 24]
+const OPENING_MOVE := [40, 31]
+const LEGACY_OPENING_MOVE := [31, 24]
 const MAX_WAVES := 48
 
 var level: int
+var version: int
+var shape_name: String
 var w: int
 var h: int
 var colors: int
@@ -28,15 +33,16 @@ var goals: Array = []
 var _rng := RandomNumberGenerator.new()
 
 
-func start(number: int) -> void:
+func start(number: int, generation := VERSION) -> void:
+	version = generation
 	level = maxi(1, number)
 	moves = 0
 	score = 0
 	best_chain = 0
 	_rng.seed = ("Sands of Ra %d" % level).sha256_text().left(15).hex_to_int()
-	var gifts := Levels.prepare(self, _rng)
+	var gifts := LegacyLevels.prepare(self, _rng) if version == 1 else Levels.prepare(self, _rng)
 	_deal()
-	if level == 1:
+	if level == 1 and version == 1:
 		# The central red piece slides up to complete four. The rest of this
 		# layout is authored to leave several alternatives on the first turn.
 		cells.assign([
@@ -47,6 +53,18 @@ func start(number: int) -> void:
 			1, 2, 1, 0, 3, 2, 0,
 			0, 3, 0, 1, 2, 0, 1,
 			3, 1, 2, 3, 1, 2, 3,
+		])
+	elif level == 1:
+		# The central ruby slides up into a four across the outstretched wings.
+		cells.assign([
+			1, 2, -2, 0, 1, 3, -2, 2, 0,
+			3, 0, -2, 2, 3, 0, -2, 1, 3,
+			2, 3, 1, -2, 1, -2, 2, 0, 1,
+			0, 1, 0, 0, 2, 0, 1, 3, 2,
+			-2, 1, 2, 1, 0, 3, 2, 0, -2,
+			-2, -2, 3, 0, 1, 2, 0, -2, -2,
+			-2, -2, 1, 2, -2, 1, 3, -2, -2,
+			-2, -2, -2, 3, 2, 0, -2, -2, -2,
 		])
 	if not gifts.is_empty():
 		# Find an adjacent horizontal pair as close to the center as possible.
@@ -70,17 +88,30 @@ func won() -> bool:
 	return not goals.is_empty()
 
 
+static func star_count(turns: int, target: int) -> int:
+	if turns <= target:
+		return 3
+	# Exactly ceil(1.4 * par) without rounding up a floating-point product.
+	return 2 if turns <= (7 * target + 4) / 5 else 1
+
+
+func stars() -> int:
+	return star_count(moves, par) if won() else 0
+
+
 func save_state() -> Dictionary:
 	# Store the full 64-bit generator state as a string for JSON round trips.
 	return {
-		"version": 1, "level": level, "moves": moves, "best_chain": best_chain,
+		"version": version, "level": level, "moves": moves, "best_chain": best_chain,
 		"score": score, "cells": cells.duplicate(), "sand": sand.duplicate(),
 		"goals": goals.duplicate(true), "rng": str(_rng.state)
 	}
 
 
 func restore(data: Dictionary) -> bool:
-	if data.get("version", 0) != 1 or not data.get("level") is float and not data.get("level") is int:
+	if data.get("version", 0) != 1 and data.get("version", 0) != VERSION:
+		return false
+	if not data.get("level") is float and not data.get("level") is int:
 		return false
 	if data.level < 1 or not data.get("rng") is String or not data.rng.is_valid_int():
 		return false
@@ -90,7 +121,7 @@ func restore(data: Dictionary) -> bool:
 	for key in ["cells", "sand", "goals"]:
 		if not data.get(key) is Array:
 			return false
-	start(int(data.level))
+	start(int(data.level), int(data.version))
 	if data.cells.size() != cells.size() or data.sand.size() != sand.size() or data.goals.size() != goals.size():
 		return false
 	var remaining := 0
@@ -256,8 +287,10 @@ func _join(groups: Array, members: Array, shape: int) -> void:
 
 
 func hint() -> Array:
-	if level == 1 and moves == 0 and _valid(OPENING_MOVE[0], OPENING_MOVE[1]):
-		return OPENING_MOVE.duplicate()
+	if level == 1 and moves == 0:
+		var opening := LEGACY_OPENING_MOVE if version == 1 else OPENING_MOVE
+		if _valid(opening[0], opening[1]):
+			return opening.duplicate()
 	var best := []
 	var best_value := 0
 	for a in cells.size():
@@ -327,6 +360,7 @@ func play(a: int, b: int) -> Array:
 func _resolve(groups: Array, a: int, b: int, depth: int) -> Dictionary:
 	var hits := {}
 	var made := {}
+	var forge := {}
 	var fired := []
 	var triggered := {}
 	var combo := ""
@@ -344,6 +378,8 @@ func _resolve(groups: Array, a: int, b: int, depth: int) -> Dictionary:
 			# An earned power survives its own wave, even if a blast hits
 			# the same cell. Any old power there still gets to fire.
 			made[at] = cells[at] % 10 + 10 * group.power
+			for i in members:
+				forge[i] = at
 	if depth == 1 and (cells[a] >= 10 or cells[b] >= 10):
 		if a != b and cells[a] >= 10 and cells[b] >= 10:
 			combo = _pair(a, b, hits, fired, triggered)
@@ -384,7 +420,7 @@ func _resolve(groups: Array, a: int, b: int, depth: int) -> Dictionary:
 		goal.done = mini(goal.need, goal.done + delta)
 	var falls := _refill()
 	return {
-		"before": before, "hits": hits.keys(), "created": made, "fired": fired,
+		"before": before, "hits": hits.keys(), "created": made, "forge": forge, "fired": fired,
 		"falls": falls, "after": cells.duplicate(), "sand": sand.duplicate(),
 		"goals": goals.duplicate(true), "score": score, "shuffled": false, "combo": combo,
 	}

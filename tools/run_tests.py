@@ -32,4 +32,5 @@ if __name__ == "__main__":
     check("--script", "tests/rules.gd", expected="CHECKS PASSED")
     check("--script", "tests/audio.gd", expected="mute passed")
     check("--script", "tests/profile.gd", expected="CHECKS PASSED")
+    check("--script", "tests/sand.gd", expected="CHECKS PASSED")
     check("--script", "tests/game.gd", expected="CHECKS PASSED")

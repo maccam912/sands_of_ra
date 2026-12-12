@@ -28,7 +28,9 @@ var _levels: Array[float] = []
 var _next := 0
 var _sequence := 0
 var _last_pulse := -120
-var _last_landing := -100
+var _last_landing := -150
+var _last_forge := -120
+var _last_goal := -120
 var _rng := RandomNumberGenerator.new()
 
 
@@ -90,6 +92,20 @@ func _pulse(ms: int, strength: float) -> void:
 
 func play(cue: String) -> void:
 	match cue:
+		"travel":
+			_sequence += 1
+			# Stretch one brush of sand across the half-second transition.
+			_sound(SAND, -20, 0.56)
+		"open":
+			# Buttons already have a tap. Only add the panel's soft movement.
+			_sound(SAND, -26, 1.32)
+		"close":
+			_sound(SAND, -25, 0.98)
+		"equip":
+			_sound(BLOOM, -28, 0.61)
+			_note(7, -14)
+			_note(15, -16, 0.105)
+			_pulse(14, 0.32)
 		"tap":
 			_sound(CLICK, -12, 0.45)
 			_sound(DROP, -17, 0.65)
@@ -104,12 +120,19 @@ func play(cue: String) -> void:
 		"land":
 			# Falling pieces settle as one cluster instead of one tick per cell.
 			var now := Time.get_ticks_msec()
-			if now - _last_landing >= 100:
-				_sound(STONE, -20, _rng.randf_range(0.54, 0.61))
+			if now - _last_landing >= 150:
+				_sound(STONE, -21, _rng.randf_range(0.64, 0.73))
 				_last_landing = now
+		"forge":
+			# Several powers may form together. Give them a single glint
+			# midway through the flash, after the cascade note's attack.
+			var now := Time.get_ticks_msec()
+			if now - _last_forge >= 120:
+				_sound(CLICK, -18, 0.49)
+				_sound(BLOOM, -26, 0.64)
+				_last_forge = now
 		"start":
 			_sequence += 1
-			_sound(SAND, -19, 0.66)
 			_note(0, -11)
 			_note(7, -13, 0.12)
 		"hint":
@@ -119,8 +142,11 @@ func play(cue: String) -> void:
 			_sound(SAND, -18, 0.58)
 			_sound(STONE, -20, 0.48)
 		"goal":
-			_note(12, -14)
-			_note(19, -18, 0.10)
+			var now := Time.get_ticks_msec()
+			if now - _last_goal >= 120:
+				_note(12, -14)
+				_note(19, -18, 0.10)
+				_last_goal = now
 		"win":
 			_sound(DRUM, -10, 1.16)
 			_sound(BLOOM, -23, 0.57)
@@ -128,8 +154,13 @@ func play(cue: String) -> void:
 			_note(7, -10, 0.11)
 			_note(15, -14, 0.22)
 			_note(19, -15, 0.33)
-			_note(12, -10, 0.49)
 			_pulse(28, 0.43)
+		"star1":
+			_note(12, -13)
+		"star2":
+			_note(15, -14)
+		"star3":
+			_note(19, -15)
 
 
 func cascade(depth: int, cleared: int, created := 0, fired := 0, combined := false) -> void:
@@ -143,8 +174,8 @@ func cascade(depth: int, cleared: int, created := 0, fired := 0, combined := fal
 	_sound(DROP, -16, _rng.randf_range(0.56, 0.78))
 	if cleared >= 7 or depth >= 3:
 		_note(semis - 12, -13, 0.055)
-	if created > 0 or fired > 0 or depth == 5:
-		_sound(BLOOM, -25, 0.66 if created > 0 else 0.52)
+	if created == 0 and (fired > 0 or depth == 5):
+		_sound(BLOOM, -25, 0.52)
 	if combined or fired > 0 or cleared >= 12:
 		# The darbuka resonates near 126 Hz. Raise it to a low D.
 		_sound(DRUM, -7 if combined else -10, 1.16)

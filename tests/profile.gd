@@ -12,13 +12,17 @@ func _initialize() -> void:
 		quit(1)
 		return
 	var folder := temporary.get_current_dir()
+	_stars_and_themes(folder.path_join("stars"))
+	_migration(folder.path_join("legacy"))
 	var profile := _load(folder)
 	_check(profile.current == 1 and profile.saved.is_empty(), "New voyage")
 	_check(profile.volume == 0.65 and not profile.haptics and not profile.reduced and profile.hints, "Defaults")
 	_check(profile.record(1).is_empty(), "No invented records")
 	var board := Board.new()
-	board.start(1)
-	board.play(31, 24)
+	# A live board from the first release keeps its original layout and RNG.
+	board.start(1, 1)
+	var opening := board.hint()
+	board.play(opening[0], opening[1])
 	_check(not profile.finish(board), "Unfinished board cannot advance")
 	profile.saved = board.save_state()
 	profile.volume = 0.3
@@ -42,6 +46,7 @@ func _initialize() -> void:
 	_put(folder, "profile.tmp", PackedByteArray([1, 2]))
 	profile = _load(folder)
 	_check(profile.current == 2 and profile.saved.is_empty(), "Recover interrupted win")
+	_check(profile.total_stars == profile.stars(1), "Recover rating alongside interrupted unlock")
 	board.start(2)
 	profile.saved = board.save_state()
 	_check(profile.finish(_win(1, 6, 800, 7)), "Replay")
@@ -81,6 +86,62 @@ func _initialize() -> void:
 	if failures == 0:
 		print("Profile CHECKS PASSED")
 	quit(int(failures > 0))
+
+
+func _stars_and_themes(folder: String) -> void:
+	var p := _load(folder)
+	_check(p.total_stars == 0 and p.earned == 0 and p.chosen == 0, "Star defaults")
+	_check(p.stars(1) == 0 and p.unlocked(0) and not p.equip(1), "No premature unlock")
+	_check(not p.unlocked(-1) and not p.equip(Profile.COSTS.size()), "Out-of-range themes rejected")
+	_check(p.finish(_win(1, 100, 3500, 1)) and p.earned == 1 and p.total_stars == 1, "Relaxed clear earns a star")
+	var board := _win(1, 1, 500, 2)
+	board.moves = board.par + 1
+	_check(p.finish(board) and p.earned == 1 and p.stars(1) == 2, "Only credit improvement")
+	_check(p.finish(board) and p.earned == 0 and p.total_stars == 2, "No duplicate rating")
+	# A replay can improve a page far from the active level. Simulate
+	# restarting after the totals commit but before its page could follow.
+	var blocked := folder.path_join("records-0.tmp")
+	_check(DirAccess.make_dir_absolute(blocked) == OK, "Block replay page")
+	board.moves = board.par
+	_check(not p.finish(board) and p.earned == 1, "Retain unsaved improvement")
+	p = _load(folder)
+	_check(p.stars(1) == 3 and p.total_stars == 3 and p.earned == 0, "Restart keeps pending stars")
+	_check(DirAccess.rename_absolute(blocked, folder.path_join("unblocked")) == OK, "Restore replay page")
+	_check(p.finish(board) and p.earned == 0 and p.total_stars == 3, "Retry credits no extra stars")
+	_check(p.unlocked(1) and p.equip(1) and p.total_stars == 3, "Themes never consume stars")
+	_check(not p.equip(2) and p.chosen == 1, "Locked theme cannot change selection")
+	p = _load(folder)
+	_check(p.chosen == 1 and p.finish(_win(1, 100, 8000, 5)), "Selection survives restart")
+	_check(p.stars(1) == 3 and p.earned == 0 and p.record(1).score == 8000, "Rating independent of score")
+	for id in range(1, Profile.COSTS.size()):
+		p.total_stars = Profile.COSTS[id] - 1
+		_check(not p.unlocked(id), "Theme still locked below milestone")
+		p.total_stars += 1
+		_check(p.unlocked(id), "Theme unlocks at milestone")
+
+
+func _migration(folder: String) -> void:
+	_check(DirAccess.make_dir_recursive_absolute(folder) == OK, "Create old save")
+	var p := Profile.new(folder)
+	var records := {}
+	for level in range(1, 4):
+		var b := Board.new()
+		b.start(level, 1)
+		records[level] = {"moves": [b.par, b.par + 1, 100][level - 1], "score": 1000, "chain": 3}
+	_check(p._write("profile", {"current": 5, "volume": 0.1}), "Old settings fixture")
+	_check(p._write("records-0", records), "Old records fixture")
+	p = _load(folder)
+	_check(p.current == 5 and p.volume == 0.1, "Old save remains playable")
+	_check([p.stars(1), p.stars(2), p.stars(3), p.stars(4)] == [3, 2, 1, 1], "Legacy par and missing clear")
+	_check(p.total_stars == 7 and not p.unlocked(2), "Retroactive stars counted once")
+	_check(p.finish(_win(2, 1, 2200, 4)) and p.earned == 1 and p.equip(2), "Replay old level to unlock theme")
+	p = _load(folder)
+	_check(p.chosen == 2 and p.total_stars == 8, "Persist migrated totals")
+	_check(p.finish(_win(4, 1, 2100, 2)) and p.earned == 2, "Missing clear keeps its prior star")
+	_corrupt(folder, "profile.sav")
+	_corrupt(folder, "profile.bak")
+	p = _load(folder)
+	_check(p.current == 5 and p.total_stars == 10 and p.unlocked(2), "Rebuild stars from mixed records")
 
 
 func _load(folder: String) -> Profile:

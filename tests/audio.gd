@@ -1,7 +1,10 @@
 extends SceneTree
 
 const Audio = preload("res://scripts/audio.gd")
-const CUES := ["tap", "select", "swap", "invalid", "land", "start", "hint", "reshuffle", "goal", "win"]
+const CUES := [
+	"tap", "select", "swap", "invalid", "land", "start", "hint", "reshuffle", "goal", "win",
+	"travel", "open", "close", "equip", "forge", "star1", "star2", "star3",
+]
 var audio := Audio.new()
 
 
@@ -19,6 +22,7 @@ func active_voices() -> int:
 
 func run() -> void:
 	root.add_child(audio)
+	var last_pitch := 0.0
 	for cue in CUES:
 		audio.volume = 0.7
 		audio.play(cue)
@@ -26,6 +30,26 @@ func run() -> void:
 			push_error("No sound for " + cue)
 			quit(1)
 			return
+		if cue in ["land", "forge", "goal"]:
+			var prior := active_voices()
+			audio.play(cue)
+			if active_voices() != prior:
+				push_error("Multiple simultaneous " + cue + " cues stacked")
+				quit(1)
+				return
+		for player in audio.get_children():
+			if not player.playing:
+				continue
+			if cue == "travel" and absf(player.stream.get_length() / player.pitch_scale - 0.5) > 0.02:
+				push_error("Travel must last a half second")
+				quit(1)
+				return
+			if cue in ["star1", "star2", "star3"]:
+				if player.pitch_scale <= last_pitch:
+					push_error("Star awards should ascend")
+					quit(1)
+					return
+				last_pitch = player.pitch_scale
 		audio.volume = 0.0
 		if active_voices() > 0:
 			push_error("Mute failed for " + cue)

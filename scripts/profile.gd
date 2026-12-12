@@ -6,8 +6,12 @@ const Board := preload("res://scripts/board.gd")
 const PAGE_SIZE := 128
 const VERSION := 1
 const LIMIT := 128 * 1024
+const COSTS := [0, 3, 8, 16, 28, 45, 70]
 
 var current := 1
+var total_stars := 0
+var earned := 0
+var chosen := 0
 var saved := {}
 var highlight := {}
 var volume := 0.65
@@ -28,29 +32,30 @@ func _init(folder := "user://voyage") -> void:
 func load_data() -> void:
 	_page = ""
 	_records = {}
-	_pending.clear()
 	var data := _read("profile")
 	current = maxi(1, data.get("current", 1))
 	volume = clampf(data.get("volume", 0.65), 0.0, 1.0)
 	haptics = data.get("haptics", false)
 	reduced = data.get("reduced", false)
 	hints = data.get("hints", true)
-	# A clear reaches its record page before the profile advances. Recover
-	# that unlock even if the process was killed between the two writes.
-	if data.is_empty() and DirAccess.dir_exists_absolute(_folder):
-		# Both snapshots lost. Find the last page by name without loading
-		# every previous record. Ignore unfinished temporary files.
-		var last := -1
-		for file in DirAccess.get_files_at(_folder):
-			if file.begins_with("records-") and file.get_extension() in ["sav", "bak"]:
-				last = maxi(last, file.get_basename().trim_prefix("records-").to_int())
-		if last >= 0:
-			var page := _read("records-%d" % last)
-			if not page.is_empty():
-				current = page.keys().max() + 1
+	earned = 0
+	_pending = data.get("pending", {})
+	for level in _pending.keys():
+		_select_page(level)
+		if _records.get(level) == _pending[level]:
+			_pending.erase(level)
+	if not data.has("total_stars"):
+		_rebuild_stars()
 	else:
-		while not record(current).is_empty():
+		total_stars = data.total_stars
+		# Recover a record ahead of the profile, including an interrupted
+		# clear from an older app that saved its record page first.
+		while not _best(current).is_empty():
+			total_stars += stars(current)
 			current += 1
+	chosen = data.get("chosen", 0)
+	if not unlocked(chosen):
+		chosen = 0
 	saved = {}
 	highlight = {}
 	var state: Dictionary = data.get("saved", {})
@@ -75,23 +80,82 @@ func _select_page(level: int) -> void:
 		_records = _read(page)
 
 
-func record(level: int) -> Dictionary:
+func _best(level: int) -> Dictionary:
 	if level < 1:
 		return {}
 	if _pending.has(level):
-		return _pending[level].duplicate()
+		return _pending[level]
 	_select_page(level)
-	return _records.get(level, {}).duplicate()
+	return _records.get(level, {})
+
+
+func record(level: int) -> Dictionary:
+	var best := _best(level).duplicate()
+	best.erase("stars")
+	return best
+
+
+func _rating(level: int, best: Dictionary) -> int:
+	if not best.has("stars"):
+		# Old records predate ratings. Evaluate moves against their original
+		# par and cache the result so drawing a page never regenerates boards.
+		var legacy := Board.new()
+		legacy.start(level, 1)
+		best.stars = Board.star_count(best.moves, legacy.par)
+	return best.stars
+
+
+func _rebuild_stars() -> void:
+	# Only scan history on migration or loss of both snapshot copies. Every
+	# unlocked predecessor still merits one star if a page is missing.
+	total_stars = 0
+	if DirAccess.dir_exists_absolute(_folder):
+		var seen := {}
+		for file in DirAccess.get_files_at(_folder):
+			if not file.begins_with("records-") or file.get_extension() not in ["sav", "bak"]:
+				continue
+			var name := file.get_basename()
+			if seen.has(name):
+				continue
+			seen[name] = true
+			var page := _read(name)
+			for level in page:
+				current = maxi(current, level + 1)
+				total_stars += _rating(level, page[level]) - 1
+	total_stars += current - 1
+
+
+func stars(level: int) -> int:
+	var best := _best(level)
+	if best.is_empty():
+		return int(level >= 1 and level < current)
+	return _rating(level, best)
+
+
+func unlocked(id: int) -> bool:
+	return id >= 0 and id < COSTS.size() and total_stars >= COSTS[id]
+
+
+func equip(id: int) -> bool:
+	if not unlocked(id):
+		return false
+	chosen = id
+	return flush()
 
 
 func finish(board: Board) -> bool:
+	earned = 0
 	if not board.won() or board.level < 1 or board.level > current:
 		return false
-	var best := record(board.level)
+	var best := _best(board.level)
+	var previous := stars(board.level)
+	earned = maxi(0, board.stars() - previous)
+	total_stars += earned
 	_pending[board.level] = {
 		"moves": mini(board.moves, best.get("moves", board.moves)),
 		"score": maxi(board.score, best.get("score", 0)),
 		"chain": maxi(board.best_chain, best.get("chain", 0)),
+		"stars": previous + earned,
 	}
 	if board.level == current:
 		current += 1
@@ -103,17 +167,22 @@ func finish(board: Board) -> bool:
 func flush() -> bool:
 	if DirAccess.make_dir_recursive_absolute(_folder) != OK:
 		return false
-	# If storage fills, keep the unsaved wins for the next flush.
+	# Commit new totals and pending personal bests together. If interrupted
+	# before writing a page, the next load sees the same rating and won't
+	# credit it again. A later flush retries the outstanding page writes.
+	if not _write("profile", {
+		"current": current, "saved": saved if saved.get("level") == current else {},
+		"total_stars": total_stars, "chosen": chosen, "pending": _pending,
+		"highlight": highlight, "volume": volume, "haptics": haptics, "reduced": reduced, "hints": hints,
+	}):
+		return false
 	for level in _pending.keys():
 		_select_page(level)
 		_records[level] = _pending[level]
 		if not _write(_page, _records):
 			return false
 		_pending.erase(level)
-	return _write("profile", {
-		"current": current, "saved": saved if saved.get("level") == current else {},
-		"highlight": highlight, "volume": volume, "haptics": haptics, "reduced": reduced, "hints": hints,
-	})
+	return true
 
 
 func _digest(bytes: PackedByteArray) -> PackedByteArray:
