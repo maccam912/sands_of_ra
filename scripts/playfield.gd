@@ -39,6 +39,7 @@ var _landed := false
 var _pull := Vector2.ZERO
 var _hold := 0.0
 var _afterglow := 0.0
+var _rim_glow := 0.0
 var _touch := -1
 var _anchor := Vector2.ZERO
 var _elapsed := 0.0
@@ -78,6 +79,7 @@ func _ready() -> void:
 
 func attach(b: Board, enter := true) -> void:
 	_bonus = false
+	_rim_glow = 0.0
 	bonus_age = 0
 	_bonus_round = 0
 	_rewind = 0
@@ -389,6 +391,8 @@ func _process(delta: float) -> void:
 		queue_redraw()
 	_hold += delta
 	_afterglow = maxf(0,_afterglow-delta*1.5)
+	var lit := (_depth >= 3 or _bonus) and state in [FLASH,FALL,MIX,CHARGE]
+	_rim_glow = move_toward(_rim_glow,1.0 if lit else 0.0,delta*2.0)
 	_shine.set_shader_parameter("tempo",clock)
 	_shine.set_shader_parameter("surge",0.0 if reduced else _afterglow)
 	if state == FLASH and not _forge_sound and not _wave.created.is_empty() and _elapsed+delta >= _length*.58:
@@ -590,17 +594,15 @@ func _draw() -> void:
 		if gain >= 100:
 			var p := center_hit + Vector2(0,-unit*(0.16+0.47*t))
 			text_at("+%d" % gain,p,36,Color(LIGHT,1-t*t),false,200,8)
-	if state in [FLASH,FALL] and (_depth >= 3 or _bonus) and not reduced:
-		# Follow the silhouette itself with racing glints.
-		var amount := t*.5 + (.5 if state==FALL else 0.)
-		for path in _floor.rails:
-			if path.size()<70:
-				continue
-			for d in [0.,.5]:
-				var j := floori(fposmod(amount+d,1.)*path.size())
-				var sweep: Vector2 = path[j]
-				_aura(sweep,unit*.79,Color(Styles.LIGHT[look],.66))
-				sparkle(sweep,unit*.23,LIGHT)
+	if _rim_glow > 0.0 and not reduced and not _floor.rails.is_empty():
+		# Two fixed glints on the outer rim share a slow pulse across waves.
+		var rim_path := _floor.rails[0]
+		var fade := smoothstep(0.0,1.0,_rim_glow)
+		for i in 2:
+			var point := rim_path[i*rim_path.size()/2]
+			var shine := fade*(.62+.38*sin(clock*2.4+i*PI))
+			_aura(point,unit*.55,Color(Styles.LIGHT[look],.32*shine))
+			sparkle(point,unit*(.09+.07*shine),Color(LIGHT,.8*shine))
 
 
 func _flight_time(index: int, t: float) -> float:
