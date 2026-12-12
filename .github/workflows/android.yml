@@ -1,0 +1,123 @@
+name: Test and release Sands of Ra
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  revisions:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    outputs:
+      batches: ${{ steps.plan.outputs.batches }}
+      release: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: plan
+        run: python3 .github/scripts/pushed_commits.py
+
+  build:
+    needs: revisions
+    name: Build ${{ matrix.batch.label }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: ${{ fromJSON(needs.revisions.outputs.batches) }}
+    env:
+      COMMIT_BATCH: ${{ toJSON(matrix.batch.commits) }}
+      RELEASE_BUILD: ${{ needs.revisions.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/sands_of_ra/godot-4.7.2
+          key: godot-linux-${{ env.RELEASE_BUILD }}-${{ hashFiles('.github/scripts/install-godot.sh') }}
+      - uses: actions/setup-java@v4
+        if: env.RELEASE_BUILD == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install verified Godot release
+        run: bash .github/scripts/install-godot.sh
+      - name: Test every revision
+        run: python3 .github/scripts/build_commits.py test
+      # Even if one commit fails, export the other tested commits in the batch.
+      - name: Install Android build tools
+        if: ${{ !cancelled() && env.RELEASE_BUILD == 'true' }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Export and verify signed APKs
+        if: ${{ !cancelled() && env.RELEASE_BUILD == 'true' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          : "${ANDROID_KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64}"
+          : "${GODOT_ANDROID_KEYSTORE_RELEASE_USER:?Missing ANDROID_KEY_ALIAS}"
+          : "${GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD:?Missing ANDROID_KEY_PASSWORD}"
+          umask 077
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$RUNNER_TEMP/sands.p12"
+          trap 'rm -f "$GODOT_ANDROID_KEYSTORE_RELEASE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$GODOT_ANDROID_KEYSTORE_RELEASE_PATH"
+          unset ANDROID_KEYSTORE_BASE64
+          python3 .github/scripts/build_commits.py export
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && env.RELEASE_BUILD == 'true' && hashFiles('build/ci-releases/*/SHA256SUMS.txt') != '' }}
+        with:
+          name: release-${{ matrix.batch.label }}
+          path: build/ci-releases/
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+          if-no-files-found: error
+
+  publish:
+    needs: [revisions, build]
+    if: ${{ !cancelled() && needs.revisions.outputs.release == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: releases
+      - name: Publish each verified commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/publish.sh
+
+  latest:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    # Only this final calculation is serialized. New pushes never cancel builds.
+    concurrency:
+      group: sands-latest
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Mark the highest build as Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/update-latest.sh

@@ -1,0 +1,10 @@
+.godot/
+build/
+.DS_Store
+*.keystore
+*.jks
+*.p12
+.env*
+__pycache__/
+/android/
+*.part
